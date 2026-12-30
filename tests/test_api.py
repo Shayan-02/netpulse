@@ -6,12 +6,13 @@ from netpulse.probes import ProbeResult
 
 
 def make_client(**overrides):
-    config = Settings(
-        database_url="sqlite:///:memory:",
-        auth_enabled=False,
-        poller_enabled=False,
-        **overrides,
-    )
+    values = {
+        "database_url": "sqlite:///:memory:",
+        "auth_enabled": False,
+        "poller_enabled": False,
+    }
+    values.update(overrides)
+    config = Settings(**values)
     return TestClient(create_app(config))
 
 
