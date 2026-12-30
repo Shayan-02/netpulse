@@ -1,0 +1,45 @@
+# Architecture
+
+## Overview
+
+NetPulse 0.1 is a single-process, agentless monitoring service.
+
+```text
+Browser
+  │ HTTP Basic (optional; recommended for any shared access)
+  ▼
+FastAPI ───────── JSON API / HTML dashboard
+  │
+  ├── Target validation (Pydantic)
+  ├── Probe layer
+  │     ├── ICMP: bounded OS ping process
+  │     ├── TCP: asyncio connection attempt
+  │     ├── HTTP(S): bounded httpx GET
+  │     └── DNS: bounded system resolver lookup
+  │
+  ├── In-process scheduler
+  │
+  ▼
+SQLAlchemy ───── SQLite (targets + check_results)
+```
+
+## Request and polling flow
+
+1. An authenticated operator registers a target and a check type.
+2. Pydantic validates the hostname, URL, port, and polling interval.
+3. The scheduler checks enabled targets when their configured interval is due.
+4. The probe returns a bounded status, latency, and short message.
+5. The latest status is written to the target and a history row is appended.
+6. The dashboard reads summary and target endpoints and refreshes periodically.
+
+## Trust boundaries
+
+- NetPulse does not import, execute, or install software on monitored hosts.
+- It does not discover hosts, enumerate subnets, or scan port ranges.
+- Target registration is privileged: HTTP monitors cause the NetPulse server to make outbound requests to operator-supplied URLs.
+- Probe messages intentionally avoid raw exception text and credentials.
+- The health endpoint is a liveness signal only; it does not prove that the database or all monitors are healthy.
+
+## Scaling path
+
+The alpha uses one scheduler in the web process. Do not run multiple Uvicorn workers or multiple replicas with polling enabled: they would schedule duplicate checks. Before horizontal scaling, move polling into a dedicated worker and use a shared database/queue. PostgreSQL, migrations, alert delivery, retention, role-based access, and SNMP are later design decisions, not implemented features.

@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a reproducible NetPulse issue
+title: "[Bug]: "
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: NetPulse version, Python version, OS, and deployment mode. Do not include secrets or private topology.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Use synthetic hostnames and example configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true

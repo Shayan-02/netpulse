@@ -1,0 +1,25 @@
+services:
+  netpulse:
+    build: .
+    container_name: netpulse
+    restart: unless-stopped
+    environment:
+      NETPULSE_DATABASE_URL: sqlite:////data/netpulse.db
+      NETPULSE_AUTH_ENABLED: "true"
+      NETPULSE_USERNAME: ${NETPULSE_USERNAME:-admin}
+      NETPULSE_PASSWORD: ${NETPULSE_PASSWORD:?Set NETPULSE_PASSWORD in .env}
+      NETPULSE_POLLER_ENABLED: "true"
+      NETPULSE_POLL_INTERVAL_SECONDS: ${NETPULSE_POLL_INTERVAL_SECONDS:-5}
+      NETPULSE_REQUEST_TIMEOUT_SECONDS: ${NETPULSE_REQUEST_TIMEOUT_SECONDS:-3}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - netpulse-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  netpulse-data:
