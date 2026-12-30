@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -20,7 +20,16 @@ def build_engine(database_url: str) -> Engine:
         elif database_url.startswith("sqlite:///"):
             db_path = database_url.removeprefix("sqlite:///").split("?", 1)[0]
             Path(db_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
-    return create_engine(database_url, connect_args=connect_args, **engine_options)
+    engine = create_engine(database_url, connect_args=connect_args, **engine_options)
+    if engine.dialect.name == "sqlite":
+
+        @event.listens_for(engine, "connect")
+        def enable_foreign_keys(connection, _record):
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    return engine
 
 
 def build_session_factory(engine: Engine):

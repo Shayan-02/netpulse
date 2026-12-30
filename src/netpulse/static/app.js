@@ -13,7 +13,7 @@ function showMessage(text, type = "") {
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    headers: { "Content-Type": "application/json", "X-NetPulse-Request": "1", ...(options.headers || {}) },
   });
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
@@ -100,24 +100,96 @@ function renderTargets(targets) {
       try { await api(`/api/targets/${target.id}`, { method: "DELETE" }); await load(); }
       catch (error) { showMessage(error.message, "error"); }
     });
-    group.append(check, remove);
+    const history = document.createElement("button");
+    history.className = "small-button";
+    history.textContent = "History";
+    history.addEventListener("click", async () => {
+      selectedTarget = target;
+      await loadHistory();
+      $("#history-panel").scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    group.append(check, history, remove);
     actions.append(group);
     row.append(actions);
     body.append(row);
   }
 }
 
-async function load() {
+let selectedTarget = null;
+let loading = false;
+let historyGeneration = 0;
+
+function renderRows(selector, rows, columns, emptyMessage) {
+  const container = $(selector);
+  container.replaceChildren();
+  if (!rows.length) {
+    const row = document.createElement("tr");
+    const cell = makeCell(row, emptyMessage, "empty");
+    cell.colSpan = columns.length;
+    container.append(row);
+    return;
+  }
+  for (const item of rows) {
+    const row = document.createElement("tr");
+    for (const column of columns) makeCell(row, column(item));
+    container.append(row);
+  }
+}
+
+async function loadHistory() {
+  const target = selectedTarget;
+  const generation = ++historyGeneration;
+  if (!target) return;
+  $("#history-panel").classList.remove("hidden");
+  $("#history-title").textContent = `Recent checks: ${target.name}`;
   try {
-    const [targets, summary] = await Promise.all([api("/api/targets"), api("/api/summary")]);
+    const results = await api(`/api/targets/${target.id}/history?limit=50`);
+    if (generation !== historyGeneration) return;
+    renderRows("#history-body", results, [
+      item => timeLabel(item.checked_at),
+      item => item.status,
+      item => item.latency_ms == null ? "—" : `${item.latency_ms.toFixed(1)} ms`,
+      item => item.message,
+    ], "No checks recorded yet.");
+  } catch (error) {
+    if (generation === historyGeneration) showMessage(error.message, "error");
+  }
+}
+
+$("#close-history").addEventListener("click", () => {
+  selectedTarget = null;
+  historyGeneration++;
+  $("#history-panel").classList.add("hidden");
+});
+
+async function load() {
+  if (loading) return;
+  loading = true;
+  try {
+    const [targets, summary, alerts] = await Promise.all([
+      api("/api/targets"), api("/api/summary"), api("/api/alerts"),
+    ]);
     $("#metric-total").textContent = summary.total;
     $("#metric-up").textContent = summary.up;
     $("#metric-down").textContent = summary.down;
     $("#metric-unknown").textContent = summary.unknown;
     renderTargets(targets);
+    renderRows("#alerts-body", alerts, [
+      item => timeLabel(item.created_at),
+      item => item.target_name,
+      item => item.kind === "outage" ? "Outage" : "Recovered",
+      item => item.message,
+    ], "No outage or recovery events yet.");
+    if (selectedTarget) {
+      if (!targets.some(target => target.id === selectedTarget.id)) {
+        $("#close-history").click();
+      } else {
+        await loadHistory();
+      }
+    }
   } catch (error) {
     showMessage(error.message, "error");
-  }
+  } finally { loading = false; }
 }
 
 kindSelect.addEventListener("change", () => {

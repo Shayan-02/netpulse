@@ -1,10 +1,17 @@
 import ipaddress
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 MonitorKind = Literal["ping", "tcp", "http", "dns"]
 
@@ -38,6 +45,8 @@ class TargetCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_target(self):
+        if self.kind != "tcp" and self.port is not None:
+            raise ValueError("Port is only valid for TCP monitors")
         if self.kind == "tcp":
             if self.port is None:
                 raise ValueError("A TCP monitor requires a port")
@@ -45,8 +54,14 @@ class TargetCreate(BaseModel):
                 raise ValueError("TCP address must be an IP address or hostname, not a URL")
         elif self.kind == "http":
             parsed = urlsplit(self.address)
-            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or not valid_hostname(parsed.hostname)
+            ):
                 raise ValueError("HTTP monitor address must be an http:// or https:// URL")
+            if any(ord(char) < 32 or ord(char) == 127 for char in self.address):
+                raise ValueError("Control characters are not allowed in URLs")
             if parsed.username is not None or parsed.password is not None:
                 raise ValueError("Credentials must not be embedded in the monitored URL")
             try:
@@ -54,14 +69,19 @@ class TargetCreate(BaseModel):
             except ValueError as exc:
                 raise ValueError("HTTP URL contains an invalid port") from exc
         else:
-            if self.port is not None:
-                raise ValueError("Port is only valid for TCP monitors")
             if not valid_hostname(self.address):
                 raise ValueError("Address must be an IP address or hostname")
         return self
 
 
-class TargetOut(BaseModel):
+class UTCModel(BaseModel):
+    # SQLite returns naive datetimes; all timestamps are written in UTC.
+    @field_serializer("created_at", "last_checked_at", "checked_at", check_fields=False)
+    def serialize_utc(self, value: datetime | None):
+        return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+
+class TargetOut(UTCModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -78,7 +98,7 @@ class TargetOut(BaseModel):
     created_at: datetime
 
 
-class CheckResultOut(BaseModel):
+class CheckResultOut(UTCModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -87,3 +107,14 @@ class CheckResultOut(BaseModel):
     latency_ms: float | None
     message: str
     checked_at: datetime
+
+
+class AlertEventOut(UTCModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    target_id: int
+    target_name: str
+    kind: str
+    message: str
+    created_at: datetime

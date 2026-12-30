@@ -2,7 +2,7 @@
 
 ## Overview
 
-NetPulse 0.1 is a single-process, agentless monitoring service.
+NetPulse 0.2 is a single-process, agentless monitoring service.
 
 ```text
 Browser
@@ -20,7 +20,7 @@ FastAPI ───────── JSON API / HTML dashboard
   ├── In-process scheduler
   │
   ▼
-SQLAlchemy ───── SQLite (targets + check_results)
+SQLAlchemy ───── SQLite (targets + check_results + alert_events)
 ```
 
 ## Request and polling flow
@@ -29,7 +29,7 @@ SQLAlchemy ───── SQLite (targets + check_results)
 2. Pydantic validates the hostname, URL, port, and polling interval.
 3. The scheduler checks enabled targets when their configured interval is due.
 4. The probe returns a bounded status, latency, and short message.
-5. The latest status is written to the target and a history row is appended.
+5. A check lock serializes probes in one process. No database session is held during the network operation. The latest status, history and any incident event are committed together; older rows are pruned.
 6. The dashboard reads summary and target endpoints and refreshes periodically.
 
 ## Trust boundaries
@@ -42,4 +42,4 @@ SQLAlchemy ───── SQLite (targets + check_results)
 
 ## Scaling path
 
-The alpha uses one scheduler in the web process. Do not run multiple Uvicorn workers or multiple replicas with polling enabled: they would schedule duplicate checks. Before horizontal scaling, move polling into a dedicated worker and use a shared database/queue. PostgreSQL, migrations, alert delivery, retention, role-based access, and SNMP are later design decisions, not implemented features.
+The alpha uses one scheduler in the web process. Do not run multiple Uvicorn workers or multiple replicas with polling enabled: they would schedule duplicate checks. Before horizontal scaling, move polling into a dedicated worker and use a shared database/queue. PostgreSQL, migrations, external alert delivery, role-based access, and SNMP are later design decisions, not implemented features.

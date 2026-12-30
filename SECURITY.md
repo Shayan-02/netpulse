@@ -4,8 +4,11 @@ NetPulse 0.x is an early alpha and is not a security audit or hardened enterpris
 
 ## Deployment guidance
 
+- Write API calls require the `X-NetPulse-Request: 1` header; do not enable permissive CORS at a reverse proxy.
+- Restrict outbound access as needed for your authorized monitoring scope. HTTP redirects are not followed.
+
 - Keep the service bound to `127.0.0.1` unless remote access is intentionally configured.
-- Enable a unique password of at least 16 characters before allowing access from another machine.
+- Enable a unique password of at least 16 ASCII characters before allowing access from another machine.
 - Use HTTPS through a trusted reverse proxy for remote access; HTTP Basic credentials are not encrypted by HTTP itself.
 - Restrict access to trusted administrators. A user who can add HTTP targets can cause the server to make requests to those destinations.
 - Monitor only systems for which you have explicit authorization.

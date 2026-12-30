@@ -32,3 +32,17 @@ def test_non_tcp_monitor_rejects_port():
 def test_interval_is_bounded():
     with pytest.raises(ValidationError):
         TargetCreate(name="Router", kind="ping", address="192.168.1.1", interval_seconds=1)
+
+
+def test_http_rejects_port_and_invalid_host():
+    with pytest.raises(ValidationError):
+        TargetCreate(name="Site", kind="http", address="https://example.test", port=443)
+    with pytest.raises(ValidationError):
+        TargetCreate(name="Site", kind="http", address="https://bad host/")
+
+
+def test_sample_password_is_rejected():
+    from netpulse.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(auth_enabled=True, password="replace-this-with-a-long-random-password")

@@ -2,6 +2,7 @@ import asyncio
 import platform
 import shutil
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 
 import httpx
@@ -23,7 +24,7 @@ async def _ping(address: str, timeout: float) -> ProbeResult:
     if system == "windows":
         command = [executable, "-n", "1", "-w", str(max(1, int(timeout * 1000))), address]
     elif system == "darwin":
-        command = [executable, "-c", "1", "-W", str(max(1, int(timeout * 1000)),), address]
+        command = [executable, "-c", "1", "-W", str(max(1, int(timeout * 1000))), address]
     else:
         command = [executable, "-c", "1", "-W", str(max(1, int(timeout + 0.999))), address]
 
@@ -37,9 +38,12 @@ async def _ping(address: str, timeout: float) -> ProbeResult:
         try:
             return_code = await asyncio.wait_for(process.wait(), timeout=timeout + 1)
         except TimeoutError:
-            process.kill()
-            await process.wait()
             return ProbeResult("down", None, "Ping timed out")
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
     except (OSError, ValueError):
         return ProbeResult("unknown", None, "Could not start the system ping utility")
 
@@ -52,9 +56,12 @@ async def _ping(address: str, timeout: float) -> ProbeResult:
 async def _tcp(address: str, port: int, timeout: float) -> ProbeResult:
     started = time.perf_counter()
     try:
-        _reader, writer = await asyncio.wait_for(asyncio.open_connection(address, port), timeout=timeout)
+        _reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(address, port), timeout=timeout
+        )
         writer.close()
-        await writer.wait_closed()
+        with suppress(OSError, TimeoutError):
+            await asyncio.wait_for(writer.wait_closed(), timeout=timeout)
         elapsed = round((time.perf_counter() - started) * 1000, 2)
         return ProbeResult("up", elapsed, "TCP connection established")
     except (OSError, TimeoutError):
@@ -65,13 +72,16 @@ async def _tcp(address: str, port: int, timeout: float) -> ProbeResult:
 async def _http(address: str, timeout: float) -> ProbeResult:
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, trust_env=False) as client:
-            response = await client.get(address)
+        async with asyncio.timeout(timeout):
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                # Read only status/headers, never download the response body or follow redirects.
+                async with client.stream("GET", address, follow_redirects=False) as response:
+                    status_code = response.status_code
         elapsed = round((time.perf_counter() - started) * 1000, 2)
-        if 200 <= response.status_code < 400:
-            return ProbeResult("up", elapsed, f"HTTP {response.status_code}")
-        return ProbeResult("down", elapsed, f"HTTP {response.status_code}")
-    except httpx.TimeoutException:
+        if 200 <= status_code < 400:
+            return ProbeResult("up", elapsed, f"HTTP {status_code}")
+        return ProbeResult("down", elapsed, f"HTTP {status_code}")
+    except (httpx.TimeoutException, TimeoutError):
         return ProbeResult("down", None, "HTTP request timed out")
     except httpx.HTTPError:
         return ProbeResult("down", None, "HTTP request failed")
@@ -81,9 +91,7 @@ async def _dns(address: str, timeout: float) -> ProbeResult:
     started = time.perf_counter()
     loop = asyncio.get_running_loop()
     try:
-        records = await asyncio.wait_for(
-            loop.getaddrinfo(address, None, type=0), timeout=timeout
-        )
+        records = await asyncio.wait_for(loop.getaddrinfo(address, None, type=0), timeout=timeout)
         elapsed = round((time.perf_counter() - started) * 1000, 2)
         count = len({record[4][0] for record in records})
         return ProbeResult("up", elapsed, f"Resolved {count} address(es)")
