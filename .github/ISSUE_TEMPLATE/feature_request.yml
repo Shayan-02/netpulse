@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose a focused monitoring or operator-experience improvement
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Operator problem
+      description: Explain the authorized monitoring use case using synthetic examples.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Proposed improvement
+      description: Include expected behavior and alternatives.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: Suggest a safe local or mocked test. Never include credentials or internal network details.

@@ -2,7 +2,10 @@
 
 This preview does not publish packages or images on ordinary branch pushes.
 Packages, tags, live integrations and production release decisions require
-maintainer review.
+maintainer review. The public [netpulse PyPI name](https://pypi.org/project/netpulse/)
+is used by a different project. Do not instruct users to install it from PyPI;
+use reviewed source or the owner-scoped GHCR image. A separate verified distribution
+name would be needed for future PyPI publishing.
 
 1. Review the PR, confirm all CI jobs are green (including Chromium and package
    build), and review [security](../SECURITY.md) and [roadmap](roadmap.md).

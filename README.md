@@ -17,7 +17,8 @@ when an outage occurs. No agents, broad network discovery, or external monitorin
 
 ## Explore the demo
 
-Try the real dashboard **without configuring a network, database or credentials**:
+Try the real dashboard **without configuring a network, database or credentials**.
+These commands assume the preview has been merged; if reviewing an open PR, check out its branch.
 
 ```bash
 git clone https://github.com/Shayan-02/netpulse.git
@@ -38,7 +39,8 @@ and never runs probes or notifications.
 ## Quick start
 
 Requires Python 3.11+ (or Docker Compose); ICMP additionally needs the operating
-system's `ping` executable.
+system's `ping` executable. **Install from this repository, not `pip install netpulse`;
+[that public PyPI name](https://pypi.org/project/netpulse/) belongs to another project.**
 
 ```bash
 cp .env.example .env
@@ -78,7 +80,7 @@ This is a scheduler benchmark, not a real-world capacity guarantee.
 - [Account security, MFA and notifications](docs/account-security.md)
 - [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
 - [Benchmark method and data](docs/benchmarks.md)
-- [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Release checklist](docs/releasing.md)
+- [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Release checklist](docs/releasing.md) · [Launch checklist](docs/launch.md)
 
 ## Status and scope
 
