@@ -18,3 +18,16 @@ NetPulse 0.x is an early alpha and is not a security audit or hardened enterpris
 ## Reporting a vulnerability
 
 Do not publish exploitable details in a public issue. If private vulnerability reporting is enabled for the repository, use it. Otherwise open a minimal issue asking for a private reporting channel without including exploit details.
+
+### 0.3.0 preview controls
+
+Enable authentication and explicit destination scope; use an HTTPS reverse
+proxy and a network firewall restricting outbound monitor traffic. The scope
+policy pins resolved addresses and rejects unresolved or out-of-scope targets.
+The policy intentionally supports authorized private ranges. The webhook
+endpoint is separately provisioned by the administrator. Preserve its secret
+and configure a controlled destination. Cookies are Secure by default.
+Passwords are hashed with Argon2id and session/API token values are stored as
+digests. Audit logs and the SQLite database contain sensitive operational
+metadata; protect and back them up. The in-process login limiter is not a
+distributed rate limiter; apply appropriate reverse-proxy controls as well.

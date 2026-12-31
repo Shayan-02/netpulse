@@ -2,52 +2,46 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from secrets import compare_digest
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import __version__
+from .auth import (
+    HASHER,
+    FailureLimiter,
+    Principal,
+    audit,
+    bootstrap,
+    require_auth,
+    require_operator,
+    require_write_header,
+    router,
+)
 from .config import Settings
-from .db import Base, build_engine, build_session_factory
+from .coordinator import Coordinator
+from .db import build_engine, build_session_factory
+from .migrations import migrate
 from .models import AlertEvent, CheckResult, Target
-from .schemas import AlertEventOut, CheckResultOut, TargetCreate, TargetOut
-from .services import perform_check
+from .notifications import deliver_pending
+from .schemas import (
+    AlertEventOut,
+    CheckResultOut,
+    DependencyUpdate,
+    TargetCreate,
+    TargetOut,
+    TargetUpdate,
+)
+from .topology import incidents, relationships, replace_upstreams
 
 logger = logging.getLogger("netpulse")
-security = HTTPBasic(auto_error=False)
 PACKAGE_DIR = Path(__file__).resolve().parent
-
-
-def require_auth(
-    request: Request,
-    credentials: Annotated[HTTPBasicCredentials | None, Depends(security)],
-) -> None:
-    settings: Settings = request.app.state.settings
-    if not settings.auth_enabled:
-        return
-    headers = {"WWW-Authenticate": "Basic"}
-    if credentials is None:
-        raise HTTPException(status_code=401, detail="Authentication required", headers=headers)
-    valid_user = compare_digest(credentials.username.encode(), settings.username.encode())
-    valid_password = compare_digest(credentials.password.encode(), settings.password.encode())
-    if not (valid_user and valid_password):
-        raise HTTPException(status_code=401, detail="Invalid credentials", headers=headers)
-
-
-def require_write_header(
-    x_netpulse_request: Annotated[str | None, Header()] = None,
-) -> None:
-    # A cross-origin browser cannot send this header without a CORS preflight.
-    if x_netpulse_request != "1":
-        raise HTTPException(status_code=403, detail="Set X-NetPulse-Request: 1 for writes")
 
 
 def get_db(request: Request):
@@ -58,29 +52,31 @@ def get_db(request: Request):
 DB = Annotated[Session, Depends(get_db)]
 LIMIT = Annotated[int, Query(ge=1, le=500)]
 READ = [Depends(require_auth)]
-WRITE = [Depends(require_auth), Depends(require_write_header)]
+WRITE = [Depends(require_operator), Depends(require_write_header)]
+ACTOR = Annotated[Principal, Depends(require_operator)]
 
 
 async def scheduler_loop(app: FastAPI) -> None:
     settings: Settings = app.state.settings
     while True:
         try:
-            with app.state.session_factory() as db:
-                ids = db.scalars(select(Target.id).where(Target.enabled.is_(True))).all()
-            for target_id in ids:
-                async with app.state.check_lock:
-                    await perform_check(
-                        app.state.session_factory,
-                        target_id,
-                        settings.request_timeout_seconds,
-                        settings.history_limit,
-                        only_if_due=True,
-                    )
+            await app.state.coordinator.cycle()
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.error("A scheduler cycle failed; it will retry on the next tick")
         await asyncio.sleep(settings.poll_interval_seconds)
+
+
+async def notification_loop(app):
+    while True:
+        try:
+            await deliver_pending(app.state.session_factory, app.state.settings)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.error("Webhook delivery cycle failed; it will retry")
+        await asyncio.sleep(5)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -90,16 +86,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        Base.metadata.create_all(bind=engine)
-        app.state.check_lock = asyncio.Lock()
+        migrate(engine)
+        bootstrap(session_factory, config)
+        app.state.auth_limiter = FailureLimiter()
+        app.state.dummy_hash = HASHER.hash("not-a-real-credential") if config.auth_enabled else ""
+        app.state.coordinator = Coordinator(session_factory, config)
+        app.state.topology_lock = asyncio.Lock()
         task = asyncio.create_task(scheduler_loop(app)) if config.poller_enabled else None
+        delivery_task = asyncio.create_task(notification_loop(app)) if config.webhook_url else None
         try:
             yield
         finally:
-            if task is not None:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+            for running in (task, delivery_task):
+                if running is not None:
+                    running.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await running
             engine.dispose()
 
     app = FastAPI(
@@ -112,9 +114,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = config
+    app.include_router(router)
     app.state.session_factory = session_factory
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
+
+    @app.middleware("http")
+    async def security_headers(request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.path.startswith("/api/auth"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_page(request: Request):
+        return templates.TemplateResponse(request=request, name="login.html", context={})
 
     @app.get("/healthz")
     def healthz():
@@ -150,36 +167,132 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return db.scalars(select(Target).order_by(Target.name.asc())).all()
 
     @app.post("/api/targets", response_model=TargetOut, status_code=201, dependencies=WRITE)
-    def create_target(payload: TargetCreate, db: DB):
+    def create_target(payload: TargetCreate, db: DB, actor: ACTOR):
         target = Target(**payload.model_dump())
         db.add(target)
+        db.flush()
+        audit(db, actor.username, "target.create", target.id)
         db.commit()
         db.refresh(target)
         return target
 
     @app.delete("/api/targets/{target_id}", status_code=204, dependencies=WRITE)
-    async def delete_target(target_id: int, request: Request):
-        async with request.app.state.check_lock:
+    async def delete_target(target_id: int, request: Request, actor: ACTOR):
+        async with (
+            request.app.state.topology_lock,
+            request.app.state.coordinator.lock_for(target_id),
+        ):
             with session_factory() as db:
                 target = db.get(Target, target_id)
                 if target is None:
                     raise HTTPException(status_code=404, detail="Target not found")
                 db.delete(target)
+                audit(db, actor.username, "target.delete", target_id)
                 db.commit()
         return Response(status_code=204)
 
+    @app.patch("/api/targets/{target_id}", response_model=TargetOut, dependencies=WRITE)
+    async def update_target(target_id: int, payload: TargetUpdate, request: Request, actor: ACTOR):
+        async with request.app.state.coordinator.lock_for(target_id):
+            with session_factory() as db:
+                target = db.get(Target, target_id)
+                if target is None:
+                    raise HTTPException(404, "Target not found")
+                values = {key: getattr(target, key) for key in TargetCreate.model_fields}
+                changes = payload.model_dump(exclude_unset=True)
+                values.update(changes)
+                if "kind" in changes and values["kind"] not in {"tcp", "tls", "snmp"}:
+                    values["port"] = None
+                try:
+                    validated = TargetCreate.model_validate(values)
+                except ValueError as exc:
+                    raise HTTPException(422, "Invalid target configuration") from exc
+                changed_endpoint = any(
+                    getattr(target, k) != getattr(validated, k) for k in ("kind", "address", "port")
+                )
+                if changed_endpoint:
+                    # Preserve the meaning of existing historical samples.
+                    if db.scalar(
+                        select(CheckResult.id).where(CheckResult.target_id == target_id).limit(1)
+                    ):
+                        raise HTTPException(
+                            409, "Create a new monitor to change a measured endpoint"
+                        )
+                    target.status = "unknown"
+                    target.last_checked_at = None
+                    target.last_latency_ms = None
+                    target.last_message = None
+                for key, value in validated.model_dump().items():
+                    setattr(target, key, value)
+                audit(db, actor.username, "target.update", target_id)
+                db.commit()
+                return target
+
     @app.post("/api/targets/{target_id}/check", response_model=TargetOut, dependencies=WRITE)
-    async def check_target(target_id: int, request: Request):
-        async with request.app.state.check_lock:
-            target = await perform_check(
-                session_factory,
-                target_id,
-                config.request_timeout_seconds,
-                config.history_limit,
-            )
+    async def check_target(target_id: int, request: Request, actor: ACTOR):
+        target = await request.app.state.coordinator.check(target_id)
         if target is None:
             raise HTTPException(status_code=404, detail="Target not found")
+        with session_factory() as db:
+            audit(db, actor.username, "target.check", target_id)
+            db.commit()
         return target
+
+    @app.get("/api/topology", dependencies=READ)
+    def topology(db: DB):
+        return {
+            "dependencies": [
+                {"target_id": child, "upstream_id": parent}
+                for child, parents in relationships(db).items()
+                for parent in sorted(parents)
+            ]
+        }
+
+    @app.put("/api/targets/{target_id}/dependencies", dependencies=WRITE)
+    async def update_dependencies(
+        target_id: int, payload: DependencyUpdate, request: Request, actor: ACTOR
+    ):
+        async with request.app.state.topology_lock:
+            with session_factory() as db:
+                try:
+                    replace_upstreams(db, target_id, payload.upstream_ids)
+                except LookupError as exc:
+                    raise HTTPException(404, str(exc)) from exc
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                audit(db, actor.username, "target.dependencies", target_id)
+                db.commit()
+                return {"target_id": target_id, "upstream_ids": sorted(set(payload.upstream_ids))}
+
+    @app.get("/api/incidents", dependencies=READ)
+    def current_incidents(db: DB):
+        return incidents(db)
+
+    @app.get("/api/targets/{target_id}/statistics", dependencies=READ)
+    def statistics(target_id: int, db: DB, limit: LIMIT = 100):
+        if db.get(Target, target_id) is None:
+            raise HTTPException(404, "Target not found")
+        rows = db.scalars(
+            select(CheckResult)
+            .where(CheckResult.target_id == target_id)
+            .order_by(CheckResult.id.desc())
+            .limit(limit)
+        ).all()
+        conclusive = [row for row in rows if row.status in {"up", "down"}]
+        latencies = sorted(row.latency_ms for row in rows if row.latency_ms is not None)
+        return {
+            "samples": len(rows),
+            "conclusive": len(conclusive),
+            "availability_percent": round(
+                100 * sum(r.status == "up" for r in conclusive) / len(conclusive), 2
+            )
+            if conclusive
+            else None,
+            "mean_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
+            "p95_latency_ms": latencies[max(0, (95 * len(latencies) + 99) // 100 - 1)]
+            if latencies
+            else None,
+        }
 
     @app.get(
         "/api/targets/{target_id}/history", response_model=list[CheckResultOut], dependencies=READ

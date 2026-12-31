@@ -6,7 +6,7 @@ NetPulse is an early alpha for operators who need a small, self-hostable view of
 
 ![CI](https://github.com/Shayan-02/netpulse/actions/workflows/ci.yml/badge.svg)
 
-## What is included in 0.2.0
+## What is included in 0.3.0
 
 - **Ping:** one bounded ICMP echo attempt using the operating system's `ping` utility.
 - **TCP:** connection checks for a specified host and port.
@@ -17,9 +17,12 @@ NetPulse is an early alpha for operators who need a small, self-hostable view of
 - **Incident log:** an outage event on the first failure, and recovery when the target responds again; repeated failures and unknown results do not duplicate events.
 - **API:** JSON endpoints for targets, summaries, manual checks, and history.
 - **Scheduler:** background polling with per-target intervals.
-- **Authentication:** optional HTTP Basic authentication, enabled in the Docker Compose example.
+- **Authentication:** Admin/Operator/Viewer roles, Argon2id passwords, expiring sessions and API tokens, plus HTTP Basic compatibility. Compose enables authentication.
+- **Additional checks:** TLS certificate expiry and optional SNMPv3 sysUpTime.
+- **Topology:** explicitly configured upstream dependencies and possible root cause correlation.
+- **Notifications:** optional HTTPS webhook delivery with bounded retries.
 
-This release is an availability monitor, not a complete NMS, security scanner, or replacement for dedicated SNMP/metrics platforms. SNMP, alert delivery, multi-user roles, and long-term metrics are planned only after the MVP is validated.
+This release is an availability monitor, not a complete NMS, security scanner, or replacement for dedicated SNMP/metrics platforms. Distributed scheduling, time-weighted SLA, full SNMP metrics and advanced identity providers remain future work.
 
 ## Requirements
 
@@ -39,13 +42,13 @@ python -m pip install -e '.[dev]'
 cp .env.example .env
 ```
 
-Edit `.env` and set a unique, long `NETPULSE_PASSWORD`. Then start the app:
+Edit `.env` and set a unique, long `NETPULSE_PASSWORD` (or its Argon2id bootstrap hash) and the precise authorized CIDRs. Then start the app:
 
 ```bash
 uvicorn netpulse.main:app --host 127.0.0.1 --port 8080
 ```
 
-Open <http://127.0.0.1:8080>. The browser will request the configured HTTP Basic credentials. The API docs are available at `/docs` after authentication.
+Open <http://127.0.0.1:8080>. Use the browser sign-in page at `/login` or compatible Basic authentication clients. For loopback-only HTTP development, set COOKIE_SECURE=false (NETPULSE_ prefixed) if your browser rejects Secure cookies. The API docs are available at `/docs` after authentication.
 
 For a local-only development session, authentication can be disabled with `NETPULSE_AUTH_ENABLED=false`; do not use that setting when binding to a network interface.
 
@@ -142,8 +145,8 @@ See [docs/architecture.md](docs/architecture.md). Important current limitations:
 - Run exactly one NetPulse application instance while the in-process scheduler is enabled; multiple workers would duplicate checks.
 - ICMP depends on the platform's `ping` executable and its permissions.
 - HTTP checks treat 2xx/3xx as up and other response codes as down; redirect destinations are not checked.
-- Results and incident events are retained up to the configured per-target limit. Alerts are recorded locally; email, webhook and other delivery channels are not implemented.
-- The scheduler executes checks sequentially, with manual checks serialized in the same process. Large inventories can delay checks. It is not a high-availability job queue.
+- Results and incident events are retained up to the configured per-target limit. Optional webhook delivery is implemented; direct email and Telegram adapters are not yet included.
+- The scheduler executes bounded concurrent batches, and checks for a target are serialized. Large inventories can still delay checks. It is not a high-availability job queue.
 
 ## Security
 
@@ -152,3 +155,68 @@ Read [SECURITY.md](SECURITY.md) before deploying. NetPulse is an alpha and shoul
 ## License
 
 MIT. Maintained by Shayan Shahbazi.
+
+## 0.3.0 development preview
+
+NetPulse now focuses on **lightweight, topology-aware monitoring**. Declare
+upstream dependencies, inspect possible common causes of outages, and monitor
+only systems within your permitted scope. Correlation uses the latest observed
+states and the declared graph; it is not proof of causation.
+
+### Upgrade and configuration
+
+Back up the SQLite database and stop the old instance before upgrading.
+Startup adds new tables/columns without deleting existing targets or results.
+Use one application instance; multi-process schedulers and distributed jobs
+are not implemented. PostgreSQL is not yet a certified deployment target.
+
+Set the initial administrator password or an Argon2id hash in protected
+configuration. On first authenticated startup only, the administrator is
+created with a password hash. To rotate credentials afterward, update the user
+through the authenticated admin API; changing the bootstrap environment does
+not reset a persisted account. Use HTTPS for remote access. The browser sign-in
+page is `/login`; basic authentication remains available for trusted API
+clients. Cookies are secure by default; only disable that on a loopback-only
+HTTP development instance.
+
+| Setting | Purpose |
+| --- | --- |
+| NETPULSE_ALLOWED_CIDRS | Comma-separated authorized CIDRs; Compose requires an explicit scope |
+| NETPULSE_MAX_CONCURRENT_CHECKS | Number of simultaneous checks (default 10) |
+| NETPULSE_COOKIE_SECURE | Secure-only session cookie (default true) |
+| NETPULSE_PASSWORD_HASH | Optional Argon2id bootstrap hash instead of a plaintext bootstrap password |
+| NETPULSE_WEBHOOK_URL | Optional HTTPS endpoint for incident notifications |
+| NETPULSE_WEBHOOK_SECRET | Optional HMAC signing secret |
+| NETPULSE_SNMP_USERNAME / SNMP_AUTH_KEY / SNMP_PRIV_KEY (all NETPULSE_ prefixed) | Optional SNMPv3 read-only monitoring |
+| NETPULSE_TLS_WARNING_DAYS | Minimum remaining valid certificate lifetime (default 14) |
+
+For non-Compose local development, an empty scope retains the legacy trusted
+single-operator behavior. Configure an explicit scope for shared operation and
+enforce the same outbound policy at the network layer. Never expose raw monitoring
+or webhook operations to untrusted users. The SNMP probe requires explicit scope,
+SNMPv3 authentication and privacy keys, and an authorized read-only device user.
+Install optional dependencies with `pip install -e '.[snmp]'`. TLS checks use
+certificate validation and the original hostname.
+
+### New API endpoints
+
+- `PATCH /api/targets/{id}`: update name, grouping, interval, pause or maintenance.
+  Create a separate monitor before changing endpoints with existing measurements.
+- `PUT /api/targets/{id}/dependencies`: replace upstream ids; reject graph cycles.
+- `GET /api/topology` and `GET /api/incidents`: dependency graph and possible causes.
+- `GET /api/targets/{id}/statistics`: sample-based availability, mean and p95 latency;
+  not a contractual time-weighted SLA.
+- `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`, `/api/auth/users`,
+  `/api/auth/tokens`, `/api/auth/audit`: login, user roles and administrative
+  security operations. Token secrets are returned only once, stored as digests,
+  and expire. Roles are viewer, operator and admin. Mutations require the write header.
+
+Optional webhook delivery uses a stable delivery id, optional HMAC-SHA256
+signature over the raw body and at-least-once retries; receivers must deduplicate.
+Email or Telegram can be integrated through an authorized webhook relay.
+Do not place live credentials in repository files or demo data.
+
+The tag-triggered GHCR workflow builds Linux amd64/arm64 images. It must be
+validated with GitHub Actions and a maintainer-approved tag before distribution.
+SNMPv3, TLS, deployment, external notifications and scale require validation in
+an authorized staging environment. This is not a hardened enterprise NMS.

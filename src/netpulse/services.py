@@ -1,10 +1,12 @@
+import json
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from .models import AlertEvent, CheckResult, Target
+from .models import AlertEvent, CheckResult, Notification, Target
 from .probes import run_probe
+from .scope import scoped_probe
 
 
 async def perform_check(
@@ -14,17 +16,33 @@ async def perform_check(
     history_limit: int,
     *,
     only_if_due: bool = False,
+    settings=None,
 ) -> Target | None:
     # Never keep a database transaction open while waiting on the network.
     with factory() as db:
         target = db.get(Target, target_id)
         if target is None:
             return None
-        if only_if_due and (not target.enabled or not target_is_due(target, datetime.now(UTC))):
+        if only_if_due and (
+            not target.enabled
+            or maintenance_active(target)
+            or not target_is_due(target, datetime.now(UTC))
+        ):
             return target
         kind, address, port = target.kind, target.address, target.port
 
-    result = await run_probe(kind, address, port, timeout)
+    if settings and (settings.allowed_cidrs or kind in {"tls", "snmp"}):
+        result = await scoped_probe(
+            kind,
+            address,
+            port,
+            timeout,
+            settings.allowed_cidrs,
+            settings.tls_warning_days,
+            settings,
+        )
+    else:
+        result = await run_probe(kind, address, port, timeout)
     checked_at = datetime.now(UTC)
     with factory() as db:
         target = db.get(Target, target_id)
@@ -56,7 +74,7 @@ async def perform_check(
             event = "recovery"
         else:
             event = None
-        if event:
+        if event and not maintenance_active(target) and target.enabled:
             db.add(
                 AlertEvent(
                     target_id=target_id,
@@ -65,6 +83,19 @@ async def perform_check(
                     created_at=checked_at,
                 )
             )
+            if settings and settings.webhook_url:
+                db.add(
+                    Notification(
+                        payload=json.dumps(
+                            {
+                                "kind": event,
+                                "target_id": target.id,
+                                "target_name": target.name,
+                                "occurred_at": checked_at.isoformat(),
+                            }
+                        )
+                    )
+                )
         db.flush()
         for model in (CheckResult, AlertEvent):
             stale = (
@@ -86,3 +117,12 @@ def target_is_due(target: Target, now: datetime) -> bool:
     if last_checked.tzinfo is None:
         last_checked = last_checked.replace(tzinfo=UTC)
     return (now - last_checked).total_seconds() >= target.interval_seconds
+
+
+def maintenance_active(target: Target, now=None) -> bool:
+    until = target.maintenance_until
+    if until is None:
+        return False
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=UTC)
+    return until > (now or datetime.now(UTC))

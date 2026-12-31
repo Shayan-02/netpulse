@@ -4,6 +4,7 @@ const body = $("#targets-body");
 const message = $("#form-message");
 const kindSelect = $("#kind-select");
 const portField = $("#port-field");
+let inventory = [], dependencies = [], role = "viewer";
 
 function showMessage(text, type = "") {
   message.textContent = text;
@@ -59,7 +60,7 @@ function renderTargets(targets) {
     name.textContent = target.name;
     const address = document.createElement("span");
     address.className = "target-address";
-    address.textContent = target.kind === "tcp" ? `${target.address}:${target.port}` : target.address;
+    address.textContent = (target.port ? `${target.address}:${target.port}` : target.address) + (target.group_name ? ` · ${target.group_name}` : "");
     identity.append(name, address);
     row.append(identity);
 
@@ -72,8 +73,9 @@ function renderTargets(targets) {
 
     const statusCell = document.createElement("td");
     const status = document.createElement("span");
-    status.className = `status status-${target.status}`;
-    status.textContent = target.status;
+    const currentStatus = !target.enabled ? "paused" : target.maintenance_until && new Date(target.maintenance_until) > new Date() ? "maintenance" : target.status;
+    status.className = `status status-${currentStatus}`;
+    status.textContent = currentStatus;
     statusCell.append(status);
     row.append(statusCell);
 
@@ -108,7 +110,19 @@ function renderTargets(targets) {
       await loadHistory();
       $("#history-panel").scrollIntoView({ block: "nearest", behavior: "smooth" });
     });
-    group.append(check, history, remove);
+    const pause = document.createElement("button");
+    pause.className = "small-button";
+    pause.textContent = target.enabled ? "Pause" : "Resume";
+    pause.addEventListener("click", async () => {
+      try { await api(`/api/targets/${target.id}`, {method:"PATCH", body:JSON.stringify({enabled:!target.enabled})}); await load(); }
+      catch (error) { showMessage(error.message, "error"); }
+    });
+    const edit = document.createElement("button");
+    edit.className = "small-button";
+    edit.textContent = "Edit";
+    edit.addEventListener("click", () => openEdit(target));
+    group.append(history);
+    if (role !== "viewer") group.append(check, pause, edit, remove);
     actions.append(group);
     row.append(actions);
     body.append(row);
@@ -143,8 +157,10 @@ async function loadHistory() {
   $("#history-panel").classList.remove("hidden");
   $("#history-title").textContent = `Recent checks: ${target.name}`;
   try {
-    const results = await api(`/api/targets/${target.id}/history?limit=50`);
+    const [results, stats] = await Promise.all([api(`/api/targets/${target.id}/history?limit=50`), api(`/api/targets/${target.id}/statistics?limit=50`)]);
     if (generation !== historyGeneration) return;
+    $("#history-stats").textContent = `${stats.samples} retained samples · Measured availability ${stats.availability_percent ?? "—"}% · Mean latency ${stats.mean_latency_ms ?? "—"} ms · P95 ${stats.p95_latency_ms ?? "—"} ms`;
+    drawLatency(results);
     renderRows("#history-body", results, [
       item => timeLabel(item.checked_at),
       item => item.status,
@@ -166,14 +182,17 @@ async function load() {
   if (loading) return;
   loading = true;
   try {
-    const [targets, summary, alerts] = await Promise.all([
-      api("/api/targets"), api("/api/summary"), api("/api/alerts"),
+    const [targets, summary, alerts, correlations, topology, me] = await Promise.all([
+      api("/api/targets"), api("/api/summary"), api("/api/alerts"), api("/api/incidents"), api("/api/topology"), api("/api/auth/me")
     ]);
+    inventory = targets; dependencies = topology.dependencies; role = me.role;
+    $(".add-panel").classList.toggle("hidden", role === "viewer");
     $("#metric-total").textContent = summary.total;
     $("#metric-up").textContent = summary.up;
     $("#metric-down").textContent = summary.down;
     $("#metric-unknown").textContent = summary.unknown;
-    renderTargets(targets);
+    filterTargets();
+    renderRows("#incidents-body", correlations, [item=>item.target_name, item=>item.candidate_root_ids.map(id=>inventory.find(t=>t.id===id)?.name ?? String(id)).join(", "),item=>item.correlated?"Possible upstream dependency":"Unconfirmed root candidate"],"No current failed targets.");
     renderRows("#alerts-body", alerts, [
       item => timeLabel(item.created_at),
       item => item.target_name,
@@ -193,7 +212,7 @@ async function load() {
 }
 
 kindSelect.addEventListener("change", () => {
-  const isTcp = kindSelect.value === "tcp";
+  const isTcp = ["tcp","tls","snmp"].includes(kindSelect.value);
   portField.classList.toggle("hidden", !isTcp);
   $("#address-input").placeholder = kindSelect.value === "http"
     ? "https://host.example/health"
@@ -208,8 +227,9 @@ form.addEventListener("submit", async (event) => {
     kind: data.get("kind"),
     address: data.get("address"),
     interval_seconds: Number(data.get("interval_seconds")),
+    group_name: data.get("group_name"),
   };
-  if (payload.kind === "tcp") payload.port = Number(data.get("port"));
+  if (["tcp","tls","snmp"].includes(payload.kind) && data.get("port")) payload.port = Number(data.get("port"));
   const button = form.querySelector("button[type=submit]");
   button.disabled = true;
   try {
@@ -225,5 +245,56 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
+function filterTargets() {
+  const search = $("#target-search").value.toLowerCase(), status = $("#target-filter").value;
+  renderTargets(inventory.filter(t => (t.name + " " + t.address + " " + t.group_name).toLowerCase().includes(search)
+    && (!status || status === (!t.enabled ? "paused" : t.status))));
+}
+$("#target-search").addEventListener("input", filterTargets);
+$("#target-filter").addEventListener("change", filterTargets);
+
+function openEdit(target) {
+  const form = $("#edit-form");
+  for (const key of ["id","name","group_name","interval_seconds"]) form.elements[key].value = target[key];
+  const local = target.maintenance_until ? new Date(target.maintenance_until) : null;
+  form.elements.maintenance_until.value = local ? new Date(local.getTime()-local.getTimezoneOffset()*60000).toISOString().slice(0,16) : "";
+  const opts = form.elements.upstream_ids;
+  opts.replaceChildren();
+  for (const item of inventory.filter(t=>t.id!==target.id)) {
+    const option = new Option(item.name, String(item.id));
+    option.selected = dependencies.some(edge=>edge.target_id===target.id && edge.upstream_id===item.id);
+    opts.append(option);
+  }
+  $("#edit-error").textContent = "";
+  $("#edit-dialog").showModal();
+}
+$("#close-edit").addEventListener("click", ()=>$("#edit-dialog").close());
+$("#edit-form").addEventListener("submit", async event=>{
+  event.preventDefault();
+  const data = new FormData(event.target);
+  const id = Number(data.get("id"));
+  try {
+    await api(`/api/targets/${id}/dependencies`,{method:"PUT",body:JSON.stringify({upstream_ids:data.getAll("upstream_ids").map(Number)})});
+    await api(`/api/targets/${id}`,{method:"PATCH",body:JSON.stringify({name:data.get("name"),group_name:data.get("group_name"),interval_seconds:Number(data.get("interval_seconds")),maintenance_until:data.get("maintenance_until")?new Date(data.get("maintenance_until")).toISOString():null})});
+    $("#edit-dialog").close();
+    await load();
+  } catch(error) { $("#edit-error").textContent = error.message + " (Changes already saved may remain applied; refresh to verify.)"; }
+});
+function drawLatency(results) {
+  const canvas = $("#latency-chart"), context = canvas.getContext("2d");
+  const width = Math.max(220, canvas.clientWidth), height = 110;
+  canvas.width = width * devicePixelRatio; canvas.height = height * devicePixelRatio;
+  context.scale(devicePixelRatio,devicePixelRatio);
+  const values = results.slice().reverse().map(v=>v.latency_ms);
+  const max = Math.max(1,...values.filter(v=>v!==null));
+  context.strokeStyle="#344252";
+  context.beginPath(); context.moveTo(0,height-10); context.lineTo(width,height-10); context.stroke();
+  context.fillStyle="#a5b6c8"; context.font="11px system-ui"; context.fillText(max.toFixed(1)+" ms",8,12);
+  context.strokeStyle="#51c69a"; context.lineWidth=2; context.beginPath();
+  let active=false;
+  values.forEach((v,i)=>{if(v===null){active=false;return;} const x=8+i*(width-16)/Math.max(1,values.length-1),y=height-10-v/max*(height-32); if(active)context.lineTo(x,y); else context.moveTo(x,y); active=true;});
+  context.stroke();
+}
+$("#logout").addEventListener("click", async()=>{try {await api("/api/auth/logout",{method:"POST"});} finally {location.assign("/login");}});
 load();
 window.setInterval(load, 5000);

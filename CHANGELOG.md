@@ -19,3 +19,12 @@ All notable changes to NetPulse are documented here.
 - SQLite persistence for targets and check history.
 - Optional HTTP Basic authentication and a loopback-first deployment model.
 - Docker Compose example, tests, and GitHub Actions CI.
+
+## 0.3.0 — Development preview
+
+- Bounded concurrent polling and per-target coordination; edit, pause and maintenance scheduling.
+- Explicit network CIDR scope with validated-IP pinning; TLS expiry and optional SNMPv3 uptime checks.
+- Argon2id user credentials, roles, opaque hashed API tokens and browser sessions, revocation and expiry, login rate limiting and audit trail.
+- Explicit dependency DAG and possible root-cause correlation; measured availability and latency statistics.
+- Additive database migration and persistent signed webhook delivery retries.
+- Dashboard search, filters, editing, latency chart and correlation panel; container release workflow.
