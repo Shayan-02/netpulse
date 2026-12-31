@@ -46,6 +46,9 @@ dev = [
   "ruff>=0.8,<1.0",
 ]
 
+[project.scripts]
+netpulse-demo = "netpulse.demo:main"
+
 [project.urls]
 Homepage = "https://github.com/Shayan-02/netpulse"
 Issues = "https://github.com/Shayan-02/netpulse/issues"

@@ -297,7 +297,7 @@ function drawLatency(results) {
 }
 $("#logout").addEventListener("click", async()=>{try {await api("/api/auth/logout",{method:"POST"});} finally {location.assign("/login");}});
 load();
-window.setInterval(load, 5000);
+if (!document.body.dataset.demo) window.setInterval(load, 5000);
 
 const mfaDialog = $("#mfa-dialog");
 const mfaForm = $("#mfa-form");

@@ -80,8 +80,15 @@ async def notification_loop(app):
         await asyncio.sleep(5)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    config = settings or Settings()
+def create_app(settings: Settings | None = None, *, demo: bool = False) -> FastAPI:
+    if demo and settings is not None:
+        raise ValueError("Demo mode requires isolated settings")
+    # model_construct uses the class defaults, never environment settings or .env.
+    config = (
+        Settings.model_construct(database_url="sqlite:///:memory:", poller_enabled=False)
+        if demo
+        else settings or Settings()
+    )
     engine = build_engine(config.database_url)
     session_factory = build_session_factory(engine)
 
@@ -93,6 +100,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logging.getLogger("httpcore").setLevel(logging.WARNING)
         migrate(engine)
         bootstrap(session_factory, config)
+        if demo:
+            from .demo import seed_demo
+
+            seed_demo(session_factory)
         app.state.auth_limiter = FailureLimiter()
         app.state.dummy_hash = HASHER.hash("not-a-real-credential") if config.auth_enabled else ""
         app.state.coordinator = Coordinator(session_factory, config)
@@ -121,6 +132,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = config
+    if demo:
+        app.dependency_overrides[require_auth] = lambda: Principal("demo", "viewer", None)
     app.include_router(router)
     app.state.session_factory = session_factory
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
@@ -128,6 +141,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_headers(request, call_next):
+        if demo and request.method not in {"GET", "HEAD"}:
+            return JSONResponse({"detail": "Read-only demonstration"}, status_code=405)
+        if demo and request.url.path in {"/login", "/docs"}:
+            return RedirectResponse("/", status_code=303)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -175,7 +192,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse, dependencies=READ)
     def dashboard(request: Request):
-        return templates.TemplateResponse(request=request, name="index.html", context={})
+        return templates.TemplateResponse(
+            request=request, name="index.html", context={"demo": demo}
+        )
 
     @app.get("/api/summary", dependencies=READ)
     def summary(db: DB):
@@ -358,4 +377,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+def create_demo_app() -> FastAPI:
+    return create_app(demo=True)
+
+
+def __getattr__(name):
+    # Preserve the public netpulse.main:app ASGI entry point, but do not load a
+    # real .env or create its database directory when importing the demo factory.
+    if name == "app":
+        instance = create_app()
+        globals()["app"] = instance
+        return instance
+    raise AttributeError(name)

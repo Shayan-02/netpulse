@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="230" viewBox="0 0 1000 230" role="img" aria-labelledby="title description">
+  <title id="title">NetPulse</title><desc id="description">A connected network mark with an availability pulse.</desc>
+  <rect x="1" y="1" width="998" height="228" rx="24" fill="#101c29" stroke="#30455b" stroke-width="2"/>
+  <rect x="52" y="52" width="126" height="126" rx="32" fill="#142c3c" stroke="#284b60" stroke-width="2"/>
+  <path d="M75 143V88l29 38 23-38 28 55" stroke="#3edcc0" stroke-width="9" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <circle cx="75" cy="143" r="7" fill="#effdfa"/><circle cx="155" cy="143" r="7" fill="#effdfa"/><circle cx="127" cy="88" r="6" fill="#3edcc0"/>
+  <text x="213" y="116" fill="#f3f8fc" font-family="system-ui,Arial,sans-serif" font-size="61" font-weight="750" letter-spacing="-2">NetPulse</text>
+  <text x="216" y="155" fill="#a9c1d0" font-family="system-ui,Arial,sans-serif" font-size="23">Network &amp; service availability, at a glance.</text>
+  <path d="M760 115h45l15-27 21 54 18-38 10 11h81" stroke="#3edcc0" opacity=".8" fill="none" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

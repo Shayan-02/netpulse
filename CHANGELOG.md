@@ -37,3 +37,9 @@ All notable changes to NetPulse are documented here.
 - Native Telegram and TLS/STARTTLS SMTP delivery with independent persistent retries.
 - Redacted authentication validation responses and browser sign-in redirect.
 - Browser smoke CI and additional regression tests.
+
+### Launch-readiness preview
+
+- Isolated read-only dashboard demo using synthetic data, with browser regression checks.
+- Reproducible SQLite scheduler benchmark, refreshed README and operator documentation.
+- Distribution build verification, release gates, dependency update configuration and screenshot artifacts.

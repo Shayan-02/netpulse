@@ -1,0 +1,88 @@
+{
+  "benchmark": "synthetic scheduler with file-backed SQLite",
+  "python": "3.12.16",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "sqlite": "3.55.0",
+  "simulated_probe_delay_ms": 20,
+  "repeats": 3,
+  "results": [
+    {
+      "targets": 10,
+      "concurrency_limit": 1,
+      "peak_observed": 1,
+      "median_cycle_s": 0.2273,
+      "checks_per_second": 43.99,
+      "trial_seconds": [
+        0.2273,
+        0.231,
+        0.2245
+      ],
+      "persisted_checks_per_trial": 10
+    },
+    {
+      "targets": 10,
+      "concurrency_limit": 10,
+      "peak_observed": 10,
+      "median_cycle_s": 0.0385,
+      "checks_per_second": 259.54,
+      "trial_seconds": [
+        0.0385,
+        0.0385,
+        0.0398
+      ],
+      "persisted_checks_per_trial": 10
+    },
+    {
+      "targets": 100,
+      "concurrency_limit": 1,
+      "peak_observed": 1,
+      "median_cycle_s": 2.3183,
+      "checks_per_second": 43.14,
+      "trial_seconds": [
+        2.3183,
+        2.2841,
+        2.3337
+      ],
+      "persisted_checks_per_trial": 100
+    },
+    {
+      "targets": 100,
+      "concurrency_limit": 10,
+      "peak_observed": 10,
+      "median_cycle_s": 0.3739,
+      "checks_per_second": 267.49,
+      "trial_seconds": [
+        0.3528,
+        0.3739,
+        0.4184
+      ],
+      "persisted_checks_per_trial": 100
+    },
+    {
+      "targets": 500,
+      "concurrency_limit": 1,
+      "peak_observed": 1,
+      "median_cycle_s": 11.71,
+      "checks_per_second": 42.7,
+      "trial_seconds": [
+        11.8926,
+        11.71,
+        11.3491
+      ],
+      "persisted_checks_per_trial": 500
+    },
+    {
+      "targets": 500,
+      "concurrency_limit": 10,
+      "peak_observed": 10,
+      "median_cycle_s": 1.7498,
+      "checks_per_second": 285.74,
+      "trial_seconds": [
+        1.7388,
+        1.7498,
+        1.9171
+      ],
+      "persisted_checks_per_trial": 500
+    }
+  ]
+}
