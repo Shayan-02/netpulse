@@ -83,9 +83,10 @@ async def perform_check(
                     created_at=checked_at,
                 )
             )
-            if settings and settings.webhook_url:
+            for channel in settings.notification_channels() if settings else ():
                 db.add(
                     Notification(
+                        channel=channel,
                         payload=json.dumps(
                             {
                                 "kind": event,

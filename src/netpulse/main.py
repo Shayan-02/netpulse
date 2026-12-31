@@ -5,8 +5,9 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
@@ -75,7 +76,7 @@ async def notification_loop(app):
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.error("Webhook delivery cycle failed; it will retry")
+            logger.error("Notification delivery cycle failed; it will retry")
         await asyncio.sleep(5)
 
 
@@ -86,6 +87,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if config.notification_channels():
+            # HTTPX INFO logs include URLs (potentially containing provider tokens).
+            logging.getLogger("httpx").setLevel(logging.WARNING)
+            logging.getLogger("httpcore").setLevel(logging.WARNING)
         migrate(engine)
         bootstrap(session_factory, config)
         app.state.auth_limiter = FailureLimiter()
@@ -93,7 +98,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.coordinator = Coordinator(session_factory, config)
         app.state.topology_lock = asyncio.Lock()
         task = asyncio.create_task(scheduler_loop(app)) if config.poller_enabled else None
-        delivery_task = asyncio.create_task(notification_loop(app)) if config.webhook_url else None
+        delivery_task = (
+            asyncio.create_task(notification_loop(app)) if config.notification_channels() else None
+        )
         try:
             yield
         finally:
@@ -128,6 +135,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.url.path.startswith("/api/auth"):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        if request.url.path.startswith("/api/auth"):
+            # Never echo credential inputs in Pydantic error responses.
+            return JSONResponse({"detail": "Invalid authentication request"}, status_code=422)
+        from fastapi.exception_handlers import request_validation_exception_handler
+
+        return await request_validation_exception_handler(request, exc)
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request, exc):
+        if (
+            exc.status_code == 401
+            and request.url.path == "/"
+            and "text/html" in (request.headers.get("Accept", ""))
+        ):
+            return RedirectResponse("/login", status_code=303)
+        from fastapi.exception_handlers import http_exception_handler
+
+        return await http_exception_handler(request, exc)
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request):

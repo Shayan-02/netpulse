@@ -17,10 +17,10 @@ NetPulse is an early alpha for operators who need a small, self-hostable view of
 - **Incident log:** an outage event on the first failure, and recovery when the target responds again; repeated failures and unknown results do not duplicate events.
 - **API:** JSON endpoints for targets, summaries, manual checks, and history.
 - **Scheduler:** background polling with per-target intervals.
-- **Authentication:** Admin/Operator/Viewer roles, Argon2id passwords, expiring sessions and API tokens, plus HTTP Basic compatibility. Compose enables authentication.
+- **Authentication:** Admin/Operator/Viewer roles, Argon2id passwords, expiring sessions and API tokens, optional TOTP MFA with one-time recovery codes, plus HTTP Basic compatibility for non-MFA accounts. Compose enables authentication.
 - **Additional checks:** TLS certificate expiry and optional SNMPv3 sysUpTime.
 - **Topology:** explicitly configured upstream dependencies and possible root cause correlation.
-- **Notifications:** optional HTTPS webhook delivery with bounded retries.
+- **Notifications:** optional HTTPS webhook, Telegram and TLS-protected SMTP email delivery with bounded retries.
 
 This release is an availability monitor, not a complete NMS, security scanner, or replacement for dedicated SNMP/metrics platforms. Distributed scheduling, time-weighted SLA, full SNMP metrics and advanced identity providers remain future work.
 
@@ -119,7 +119,7 @@ Stop the service and back up the SQLite database first. Set a unique ASCII passw
 | Variable | Default | Description |
 | --- | --- | --- |
 | `NETPULSE_DATABASE_URL` | `sqlite:///./data/netpulse.db` | SQLAlchemy database URL |
-| `NETPULSE_AUTH_ENABLED` | `false` | Enable HTTP Basic authentication |
+| `NETPULSE_AUTH_ENABLED` | `false` | Enable authentication and role-based access |
 | `NETPULSE_USERNAME` | `admin` | Dashboard/API username |
 | `NETPULSE_PASSWORD` | empty | Password; required when authentication is enabled (minimum 16 ASCII characters) |
 | `NETPULSE_POLLER_ENABLED` | `true` | Enable automatic background checks |
@@ -145,7 +145,7 @@ See [docs/architecture.md](docs/architecture.md). Important current limitations:
 - Run exactly one NetPulse application instance while the in-process scheduler is enabled; multiple workers would duplicate checks.
 - ICMP depends on the platform's `ping` executable and its permissions.
 - HTTP checks treat 2xx/3xx as up and other response codes as down; redirect destinations are not checked.
-- Results and incident events are retained up to the configured per-target limit. Optional webhook delivery is implemented; direct email and Telegram adapters are not yet included.
+- Results and incident events are retained up to the configured per-target limit. Optional webhook, Telegram and email delivery are implemented. Provider integration requires staging validation.
 - The scheduler executes bounded concurrent batches, and checks for a target are serialized. Large inventories can still delay checks. It is not a high-availability job queue.
 
 ## Security
@@ -175,8 +175,7 @@ configuration. On first authenticated startup only, the administrator is
 created with a password hash. To rotate credentials afterward, update the user
 through the authenticated admin API; changing the bootstrap environment does
 not reset a persisted account. Use HTTPS for remote access. The browser sign-in
-page is `/login`; basic authentication remains available for trusted API
-clients. Cookies are secure by default; only disable that on a loopback-only
+page is `/login`; Basic authentication remains available only for accounts without MFA. Cookies are secure by default; only disable that on a loopback-only
 HTTP development instance.
 
 | Setting | Purpose |
@@ -213,7 +212,7 @@ certificate validation and the original hostname.
 
 Optional webhook delivery uses a stable delivery id, optional HMAC-SHA256
 signature over the raw body and at-least-once retries; receivers must deduplicate.
-Email or Telegram can be integrated through an authorized webhook relay.
+Telegram and email can also be enabled directly; see [account security and notifications](docs/account-security.md).
 Do not place live credentials in repository files or demo data.
 
 The tag-triggered GHCR workflow builds Linux amd64/arm64 images. It must be

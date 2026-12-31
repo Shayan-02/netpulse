@@ -298,3 +298,71 @@ function drawLatency(results) {
 $("#logout").addEventListener("click", async()=>{try {await api("/api/auth/logout",{method:"POST"});} finally {location.assign("/login");}});
 load();
 window.setInterval(load, 5000);
+
+const mfaDialog = $("#mfa-dialog");
+const mfaForm = $("#mfa-form");
+let mfaPhase = "enroll", mfaBusy = false, mfaReauth = false;
+function mfaButton(label, disabled = false) {
+  $("#mfa-action").textContent = label;
+  $("#mfa-action").disabled = disabled;
+}
+$("#mfa-open").addEventListener("click", async () => {
+  mfaForm.reset();
+  $("#mfa-error").textContent = "";
+  $("#mfa-secret").classList.add("hidden");
+  $("#mfa-recovery").classList.add("hidden");
+  $("#mfa-status").textContent = "Checking account security…";
+  mfaButton("Start setup", true);
+  mfaDialog.showModal();
+  try {
+    const status = await api("/api/auth/mfa");
+    mfaPhase = status.enabled ? "disable" : "enroll";
+    $("#mfa-status").textContent = !status.available
+      ? "Two-factor setup requires authentication and an administrator-configured encryption key."
+      : status.enabled ? "Two-factor authentication is enabled." : "Protect your account with an authenticator app.";
+    mfaButton(status.enabled ? "Disable MFA" : "Start setup", !status.available);
+  } catch (_) {
+    $("#mfa-status").textContent = "Sign in to manage account security.";
+  }
+});
+mfaForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (mfaBusy || $("#mfa-action").disabled) return;
+  mfaBusy = true;
+  $("#mfa-action").disabled = true;
+  $("#mfa-error").textContent = "";
+  try {
+    const result = await api("/api/auth/mfa/" + mfaPhase, {
+      method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(mfaForm)))
+    });
+    if (mfaPhase === "enroll") {
+      $("#mfa-setup-key").textContent = result.secret;
+      $("#mfa-secret").classList.remove("hidden");
+      mfaPhase = "confirm";
+      mfaButton("Confirm setup");
+    } else {
+      mfaReauth = true;
+      $("#mfa-secret").classList.add("hidden");
+      $("#mfa-setup-key").textContent = "";
+      mfaForm.reset();
+      if (result.recovery_codes) {
+        $("#mfa-codes").textContent = result.recovery_codes.join("\n");
+        $("#mfa-recovery").classList.remove("hidden");
+        mfaButton("MFA enabled", true);
+      } else {
+        location.assign("/login");
+      }
+    }
+  } catch (_) {
+    $("#mfa-error").textContent = "Request failed. Verify your credentials and retry.";
+    $("#mfa-action").disabled = false;
+  } finally { mfaBusy = false; }
+});
+$("#mfa-close").addEventListener("click", () => { if (!mfaBusy) mfaDialog.close(); });
+mfaDialog.addEventListener("cancel", event => { if (mfaBusy) event.preventDefault(); });
+mfaDialog.addEventListener("close", () => {
+  mfaForm.reset();
+  $("#mfa-setup-key").textContent = "";
+  $("#mfa-codes").textContent = "";
+  if (mfaReauth) location.assign("/login");
+});

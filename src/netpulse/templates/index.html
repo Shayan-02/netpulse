@@ -12,7 +12,7 @@
   <div class="shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="NetPulse home"><span class="brand-mark">N</span><span>NETPULSE</span></a>
-      <div class="topbar-meta"><span class="live-dot"></span><span>MONITORING CONSOLE</span><span class="version">ALPHA 0.3</span><a class="small-button" href="/login">Sign in</a><button type="button" class="small-button" id="logout">Sign out</button></div>
+      <div class="topbar-meta"><span class="live-dot"></span><span>MONITORING CONSOLE</span><span class="version">ALPHA 0.3</span><a class="small-button" href="/login">Sign in</a><button type="button" class="small-button" id="mfa-open">Account security</button><button type="button" class="small-button" id="logout">Sign out</button></div>
     </header>
 
     <main>
@@ -72,6 +72,21 @@
         <div class="table-wrap"><table><thead><tr><th>IMPACTED TARGET</th><th>ROOT CANDIDATE(S)</th><th>ASSESSMENT</th></tr></thead>
           <tbody id="incidents-body"><tr><td colspan="3" class="empty">Loading correlation…</td></tr></tbody></table></div>
       </section>
+      <dialog id="mfa-dialog">
+        <form id="mfa-form" class="dialog-form">
+          <h2>Two-factor authentication</h2>
+          <p id="mfa-status" class="subtitle"></p>
+          <label>Current password <input type="password" name="password" autocomplete="current-password"></label>
+          <div id="mfa-secret" class="hidden"><p>Enter this setup key in your authenticator app (time-based, 6 digits):</p><code id="mfa-setup-key"></code></div>
+          <label>Authenticator or recovery code <input name="code" autocomplete="one-time-code"></label>
+          <div class="action-group">
+            <button type="submit" class="primary-button" id="mfa-action">Start setup</button>
+            <button type="button" class="small-button" id="mfa-close">Close</button>
+          </div>
+          <p id="mfa-error" role="alert"></p>
+          <div id="mfa-recovery" class="hidden"><p>Save these one-time recovery codes securely. They will not be shown again. Sign in again after closing.</p><pre id="mfa-codes"></pre></div>
+        </form>
+      </dialog>
       <dialog id="edit-dialog">
         <form id="edit-form" class="dialog-form">
           <h2>Edit monitor</h2>

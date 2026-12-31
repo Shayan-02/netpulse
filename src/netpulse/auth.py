@@ -8,14 +8,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
+import pyotp
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field, SecretStr
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
-from .models import AuditEvent, AuthGrant, AuthUser
+from . import mfa
+from .models import AuditEvent, AuthGrant, AuthUser, RecoveryCode
 
 HASHER = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 SECURITY = HTTPBasic(auto_error=False)
@@ -31,6 +33,7 @@ class Principal:
     role: str
     user_id: int | None
     grant_id: int | None = None
+    auth_version: int = 0
 
 
 class FailureLimiter:
@@ -92,27 +95,31 @@ def request_key(request):
     return request.client.host if request.client else "unknown"
 
 
-def authenticate_password(request, username, password):
+def verify_password(request, db, username, password):
     limiter = request.app.state.auth_limiter
     key = request_key(request)
     limiter.check(key)
     if len(username) > 80 or len(password) > 1024:
         limiter.fail(key)
         raise unauthorized()
+    user = db.scalar(select(AuthUser).where(AuthUser.username == username))
+    encoded = user.password_hash if user is not None else request.app.state.dummy_hash
+    try:
+        valid = HASHER.verify(encoded, password)
+    except (VerificationError, InvalidHashError):
+        valid = False
+    if not valid or user is None or not user.enabled:
+        limiter.fail(key)
+        raise unauthorized()
+    return user
+
+
+def authenticate_password(request, username, password):
     with request.app.state.session_factory() as db:
-        user = db.scalar(select(AuthUser).where(AuthUser.username == username))
-        encoded = user.password_hash if user is not None else request.app.state.dummy_hash
-        try:
-            valid = HASHER.verify(encoded, password)
-        except (VerificationError, InvalidHashError):
-            valid = False
-        if not valid or user is None or not user.enabled:
-            limiter.fail(key)
+        user = verify_password(request, db, username, password)
+        if user.mfa_secret:
             raise unauthorized()
-        if HASHER.check_needs_rehash(encoded):
-            user.password_hash = HASHER.hash(password)
-            db.commit()
-        return Principal(user.username, user.role, user.id)
+        return Principal(user.username, user.role, user.id, auth_version=user.auth_version)
 
 
 def require_auth(
@@ -135,7 +142,7 @@ def require_auth(
             user = db.get(AuthUser, grant.user_id)
             if user and user.enabled:
                 role = min((user.role, grant.role), key=ROLE_ORDER.__getitem__)
-                return Principal(user.username, role, user.id, grant.id)
+                return Principal(user.username, role, user.id, grant.id, user.auth_version)
     raise unauthorized()
 
 
@@ -159,6 +166,7 @@ def require_write_header(x_netpulse_request: Annotated[str | None, Header()] = N
 class Login(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: SecretStr
+    code: SecretStr = SecretStr("")
 
 
 class UserCreate(Login):
@@ -178,6 +186,18 @@ class TokenCreate(BaseModel):
 
 
 def new_grant(db, principal, kind, label, role, ttl):
+    # Serialize issuance against password/role/MFA changes and reject stale principals.
+    result = db.execute(
+        update(AuthUser)
+        .where(
+            AuthUser.id == principal.user_id,
+            AuthUser.auth_version == principal.auth_version,
+            AuthUser.enabled.is_(True),
+        )
+        .values(auth_version=AuthUser.auth_version)
+    )
+    if result.rowcount != 1:
+        raise unauthorized()
     raw = secrets.token_urlsafe(32)
     grant = AuthGrant(
         digest=digest(raw),
@@ -197,10 +217,15 @@ def login(payload: Login, request: Request, response: Response):
     settings = request.app.state.settings
     if not settings.auth_enabled:
         raise HTTPException(403, "Authentication is disabled")
-    principal = authenticate_password(
-        request, payload.username, payload.password.get_secret_value()
-    )
     with request.app.state.session_factory() as db:
+        user = verify_password(request, db, payload.username, payload.password.get_secret_value())
+        code = payload.code.get_secret_value()
+        if user.mfa_secret and (
+            len(code) > 128 or not mfa.consume_factor(db, settings, user, code)
+        ):
+            request.app.state.auth_limiter.fail(request_key(request))
+            raise unauthorized()
+        principal = Principal(user.username, user.role, user.id, auth_version=user.auth_version)
         db.execute(delete(AuthGrant).where(AuthGrant.expires_at <= now_utc()))
         old = request.cookies.get(COOKIE)
         if old:
@@ -313,6 +338,8 @@ def update_user(
             user.enabled = payload.enabled
         if payload.role is not None:
             user.role = payload.role
+        user.auth_version += 1
+        user.mfa_pending = None
         db.execute(delete(AuthGrant).where(AuthGrant.user_id == uid))
         audit(db, admin.username, "user.update", user.username)
         db.commit()
@@ -386,3 +413,145 @@ def audit_events(request: Request, _admin: Annotated[Principal, Depends(require_
             }
             for e in db.scalars(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(200))
         ]
+
+
+class MFAChange(BaseModel):
+    password: SecretStr
+    code: SecretStr = SecretStr("")
+
+
+def mfa_user(request, db, principal, payload):
+    if principal.user_id is None or request.headers.get("Authorization", "").lower().startswith(
+        "bearer "
+    ):
+        raise HTTPException(403, "Use a browser session or password authentication")
+    user = verify_password(request, db, principal.username, payload.password.get_secret_value())
+    if user.auth_version != principal.auth_version:
+        raise unauthorized()
+    return user
+
+
+@router.get("/mfa")
+def mfa_status(request: Request, principal: Annotated[Principal, Depends(require_auth)]):
+    with request.app.state.session_factory() as db:
+        user = db.get(AuthUser, principal.user_id) if principal.user_id else None
+        return {
+            "available": bool(request.app.state.settings.mfa_key and user),
+            "enabled": bool(user and user.mfa_secret),
+        }
+
+
+@router.post("/mfa/enroll", dependencies=[Depends(require_write_header)])
+def mfa_enroll(
+    request: Request,
+    response: Response,
+    payload: MFAChange,
+    principal: Annotated[Principal, Depends(require_auth)],
+):
+    settings = request.app.state.settings
+    with request.app.state.session_factory() as db:
+        user = mfa_user(request, db, principal, payload)
+        if user.mfa_secret:
+            raise HTTPException(409, "MFA already enabled")
+        secret = pyotp.random_base32()
+        pending = mfa.seal(settings, user.id, secret)
+        result = db.execute(
+            update(AuthUser)
+            .where(
+                AuthUser.id == user.id,
+                AuthUser.auth_version == user.auth_version,
+                AuthUser.mfa_secret.is_(None),
+            )
+            .values(mfa_pending=pending)
+        )
+        if result.rowcount != 1:
+            raise HTTPException(409, "Account changed; retry")
+        db.commit()
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "secret": secret,
+            "uri": pyotp.TOTP(secret).provisioning_uri(
+                name=principal.username, issuer_name="NetPulse"
+            ),
+        }
+
+
+def finish_mfa(db, user, principal, action):
+    db.execute(delete(AuthGrant).where(AuthGrant.user_id == user.id))
+    audit(db, principal.username, action, principal.username)
+
+
+@router.post("/mfa/confirm", dependencies=[Depends(require_write_header)])
+def mfa_confirm(
+    request: Request,
+    response: Response,
+    payload: MFAChange,
+    principal: Annotated[Principal, Depends(require_auth)],
+):
+    settings = request.app.state.settings
+    with request.app.state.session_factory() as db:
+        user = mfa_user(request, db, principal, payload)
+        if user.mfa_secret or not user.mfa_pending:
+            raise HTTPException(409, "Start MFA enrollment first")
+        secret = mfa.user_secret(settings, user.id, user.mfa_pending, pending=True)
+        counter = mfa.match_counter(secret, payload.code.get_secret_value())
+        if counter is None:
+            request.app.state.auth_limiter.fail(request_key(request))
+            raise unauthorized()
+        result = db.execute(
+            update(AuthUser)
+            .where(
+                AuthUser.id == user.id,
+                AuthUser.auth_version == user.auth_version,
+                AuthUser.mfa_pending == user.mfa_pending,
+                AuthUser.mfa_secret.is_(None),
+            )
+            .values(
+                mfa_secret=user.mfa_pending,
+                mfa_pending=None,
+                mfa_counter=counter,
+                auth_version=AuthUser.auth_version + 1,
+            )
+        )
+        if result.rowcount != 1:
+            raise HTTPException(409, "Enrollment changed; retry")
+        codes = mfa.recovery_codes(db, user.id)
+        finish_mfa(db, user, principal, "mfa.enable")
+        db.commit()
+        response.headers["Cache-Control"] = "no-store"
+        return {"recovery_codes": codes, "reauthenticate": True}
+
+
+@router.post("/mfa/disable", dependencies=[Depends(require_write_header)])
+def mfa_disable(
+    request: Request,
+    payload: MFAChange,
+    principal: Annotated[Principal, Depends(require_auth)],
+):
+    with request.app.state.session_factory() as db:
+        user = mfa_user(request, db, principal, payload)
+        code = payload.code.get_secret_value()
+        if not user.mfa_secret:
+            raise HTTPException(409, "MFA not enabled")
+        if len(code) > 128 or not mfa.consume_factor(db, request.app.state.settings, user, code):
+            request.app.state.auth_limiter.fail(request_key(request))
+            raise unauthorized()
+        result = db.execute(
+            update(AuthUser)
+            .where(
+                AuthUser.id == user.id,
+                AuthUser.auth_version == user.auth_version,
+            )
+            .values(
+                mfa_secret=None,
+                mfa_pending=None,
+                mfa_counter=-1,
+                auth_version=AuthUser.auth_version + 1,
+            )
+        )
+        if result.rowcount != 1:
+            raise HTTPException(409, "Account changed; retry")
+        db.execute(delete(RecoveryCode).where(RecoveryCode.user_id == user.id))
+        finish_mfa(db, user, principal, "mfa.disable")
+        db.commit()
+        return {"reauthenticate": True}

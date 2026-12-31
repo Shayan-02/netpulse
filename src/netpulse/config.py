@@ -1,6 +1,7 @@
 from ipaddress import ip_network
 from urllib.parse import urlsplit
 
+from cryptography.fernet import Fernet
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -22,6 +23,16 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = 28800
     max_concurrent_checks: int = 10
     allowed_cidrs: str = ""
+    mfa_key: str = Field(default="", repr=False)
+    telegram_token: str = Field(default="", repr=False)
+    telegram_chat_id: str = Field(default="", repr=False)
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_mode: str = "tls"
+    smtp_username: str = Field(default="", repr=False)
+    smtp_password: str = Field(default="", repr=False)
+    smtp_from: str = ""
+    smtp_to: str = ""
     webhook_url: str = Field(default="", repr=False)
     webhook_secret: str = Field(default="", repr=False)
     tls_warning_days: int = 14
@@ -65,6 +76,29 @@ class Settings(BaseSettings):
         for value in self.allowed_cidrs.split(","):
             if value.strip():
                 ip_network(value.strip(), strict=True)
+        if self.mfa_key:
+            try:
+                Fernet(self.mfa_key.encode())
+            except (ValueError, TypeError) as exc:
+                raise ValueError("NETPULSE_MFA_KEY must be a Fernet key") from exc
+        if bool(self.telegram_token) != bool(self.telegram_chat_id):
+            raise ValueError("Telegram requires both token and chat ID")
+        if self.telegram_token:
+            import re
+
+            if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", self.telegram_token):
+                raise ValueError("Invalid Telegram bot token format")
+        if any(
+            (self.smtp_host, self.smtp_from, self.smtp_to, self.smtp_username, self.smtp_password)
+        ):
+            if not all((self.smtp_host, self.smtp_from, self.smtp_to)):
+                raise ValueError("SMTP requires host, sender and recipient")
+            if bool(self.smtp_username) != bool(self.smtp_password):
+                raise ValueError("SMTP username and password must be configured together")
+            if not 1 <= self.smtp_port <= 65535 or self.smtp_mode not in ("tls", "starttls"):
+                raise ValueError("SMTP requires TLS or STARTTLS and a valid port")
+            if any(c in self.smtp_from + self.smtp_to for c in "\r\n"):
+                raise ValueError("Invalid SMTP address")
         if self.webhook_url:
             u = urlsplit(self.webhook_url)
             if u.scheme != "https" or not u.hostname or u.username or u.password:
@@ -79,3 +113,14 @@ class Settings(BaseSettings):
         if not 1 <= self.tls_warning_days <= 365:
             raise ValueError("TLS warning threshold must be 1–365 days")
         return self
+
+    def notification_channels(self):
+        return tuple(
+            name
+            for name, configured in (
+                ("webhook", self.webhook_url),
+                ("telegram", self.telegram_token),
+                ("email", self.smtp_host),
+            )
+            if configured
+        )

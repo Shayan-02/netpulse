@@ -15,10 +15,10 @@ monitoring application. Do not expose it directly to the public internet.
 - Obtain external operator feedback before marking a release stable.
 
 ## Next milestones (not shipped)
-- OIDC integration or TOTP second factor, with secure recovery and revocation tests.
-- Direct notification adapters (Telegram/email) when real users need them.
+- OIDC integration (optional TOTP with recovery and revocation is implemented).
+- Validate direct Telegram/email adapters against authorized staging services.
 - Full metrics-based SNMP, explicit per-device credential provisioning, and
   Prometheus export; no automatic broad network scans.
 - Time-weighted availability/SLO reports, pagination and config-as-code.
 - PostgreSQL integration and distributed scheduler leases if benchmarks justify them.
-- End-to-end UI tests and accessibility review.
+- Expand browser smoke tests and perform a full accessibility review.

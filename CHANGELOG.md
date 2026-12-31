@@ -28,3 +28,12 @@ All notable changes to NetPulse are documented here.
 - Explicit dependency DAG and possible root-cause correlation; measured availability and latency statistics.
 - Additive database migration and persistent signed webhook delivery retries.
 - Dashboard search, filters, editing, latency chart and correlation panel; container release workflow.
+
+
+### Additional preview hardening
+
+- Encrypted optional TOTP, atomic replay prevention, one-time hashed recovery codes,
+  credential revocation on enrollment/disable, and browser security controls.
+- Native Telegram and TLS/STARTTLS SMTP delivery with independent persistent retries.
+- Redacted authentication validation responses and browser sign-in redirect.
+- Browser smoke CI and additional regression tests.
