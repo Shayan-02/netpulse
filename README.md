@@ -31,6 +31,10 @@ status filters, incident events and possible upstream causes. The demo is
 loopback-only, read-only and memory-backed. It ignores real deployment settings
 and never runs probes or notifications.
 
+![Real demo dashboard captured in Chromium; eight synthetic targets](docs/assets/netpulse-dashboard.png)
+
+[View the latency history and incident detail screenshot](docs/assets/netpulse-history.png).
+
 ## Quick start
 
 Requires Python 3.11+ (or Docker Compose); ICMP additionally needs the operating
