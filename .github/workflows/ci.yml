@@ -111,6 +111,7 @@ jobs:
       - name: Resolve runtime and optional SNMP dependencies in isolation
         run: |
           python -m venv "$RUNNER_TEMP/runtime"
+          "$RUNNER_TEMP/runtime/bin/python" -m pip install --upgrade 'pip>=26.2' 'setuptools>=84.1.0'
           "$RUNNER_TEMP/runtime/bin/python" -m pip install '.[snmp]'
           "$RUNNER_TEMP/runtime/bin/python" -m pip check
           "$RUNNER_TEMP/runtime/bin/python" -m pip list --format=freeze | grep -vi '^netpulse==' > runtime-requirements.txt

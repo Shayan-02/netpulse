@@ -59,7 +59,9 @@ runtime dependencies (including SNMP), and each release-image test records its e
 installed Python package inventory. The `pip-audit` scanner reads PyPI's advisory
 database, fails on known vulnerabilities or unavailable results, and saves JSON
 reports and pinned version lists as Actions artifacts. The project's own distribution
-is omitted because the public PyPI name belongs to a different project.
+is omitted because the public PyPI name belongs to a different project. Packaging
+utilities are upgraded to patched minimum versions (pip >= 26.2, setuptools >= 84.1.0)
+prior to resolving runtime dependencies.
 This is a Python-package advisory scan, not a Debian system-package scan, native
 library audit, SBOM attestation or security certification. Dependency versions and
 base image contents can change; review findings on every release.
