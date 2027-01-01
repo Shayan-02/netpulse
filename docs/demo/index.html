@@ -50,7 +50,7 @@ button:hover,button[aria-pressed=true]{border-color:var(--accent);background:#15
 <div class="layout">
 <section class="panel" aria-labelledby="monitor-heading">
 <h2 id="monitor-heading">Monitor inventory</h2><p class="muted">Choose a monitor to inspect its sample history.</p>
-<div class="controls"><label>Search monitors<input id="search" type="search" placeholder="Name, address, protocol"></label><label>Status<select id="status"><option value="">All statuses</option><option value="up">Up</option><option value="down">Down</option><option value="unknown">Unknown</option></select></label><label>Group<select id="group"><option value="">All groups</option><option>Network</option><option>Services</option></select></label></div>
+<div class="controls"><label>Search monitors<input id="search" aria-label="Search monitors" type="search" placeholder="Name, address, protocol"></label><label>Status<select id="status" aria-label="Status"><option value="">All statuses</option><option value="up">Up</option><option value="down">Down</option><option value="unknown">Unknown</option></select></label><label>Group<select id="group" aria-label="Group"><option value="">All groups</option><option>Network</option><option>Services</option></select></label></div>
 <p class="hint" id="count" aria-live="polite"></p><div id="monitors" class="monitors"></div>
 </section>
 <section class="panel detail" id="detail" aria-labelledby="selected">
