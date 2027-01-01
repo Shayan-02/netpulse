@@ -7,14 +7,22 @@ is used by a different project. Do not instruct users to install it from PyPI;
 use reviewed source or the owner-scoped GHCR image. A separate verified distribution
 name would be needed for future PyPI publishing.
 
-1. Review the PR, confirm all CI jobs are green (including Chromium and package
-   build), and review [security](../SECURITY.md) and [roadmap](roadmap.md).
+1. Review the PR, confirm all CI and Build container release jobs are green
+   (including Chromium, package build and both container architectures), and
+   review [security](../SECURITY.md) and [roadmap](roadmap.md).
 2. In an isolated, authorized staging environment, test upgrades from a backed-up
    database, scoped HTTP/TLS/SNMP fixtures, real notification destinations, recovery
    from restart and MFA recovery. Run an independent security review and
    representative benchmarks; this synthetic benchmark alone is not a production gate.
-3. Build the container on Linux amd64 and arm64 using the manually dispatched
-   release-image workflow (no registry push unless a version tag is selected).
+3. The Build container release workflow runs automatically on PR updates, even
+   before it exists on `main`. It builds the release Dockerfile separately for
+   Linux amd64 and arm64 (using QEMU for emulation), checks the installed version,
+   SNMP import, non-root runtime, package dependencies and local HTTP endpoints.
+   Each container runs with no external network, no published port, no real
+   credentials and polling disabled. These read-only jobs never log in to GHCR
+   or push an image. Manual branch dispatch is also available once the workflow
+   exists on the default branch. The tag-only publication job builds and pushes
+   the combined architecture manifest; the PR jobs do not test registry access.
 4. Confirm GHCR package permissions and visibility, review the documented
    deployment configuration, and ensure the tagged source version matches
    `pyproject.toml` and `netpulse.__version__`.
