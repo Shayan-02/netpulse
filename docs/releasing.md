@@ -8,7 +8,7 @@ use reviewed source or the owner-scoped GHCR image. A separate verified distribu
 name would be needed for future PyPI publishing.
 
 1. Review the PR, confirm all CI and Build container release jobs are green
-   (including Chromium, package build and both container architectures), and
+   (including Chromium, package build, both container architectures and runtime CVE audits), and
    review [security](../SECURITY.md) and [roadmap](roadmap.md).
 2. In an isolated, authorized staging environment, test upgrades from a backed-up
    database, scoped HTTP/TLS/SNMP fixtures, real notification destinations, recovery
@@ -32,7 +32,10 @@ name would be needed for future PyPI publishing.
    `pyproject.toml` and `netpulse.__version__`.
 5. Only after approval, create the matching `v<version>` tag on the reviewed
    source. Tag-triggered publication is gated by lint, tests and a correctness
-   benchmark. The GHCR build publishes both architecture manifests.
+   benchmark, both architecture staging tests and their exact Python dependency audits.
+   The GHCR build publishes both architecture manifests. The release job rebuilds
+   from the same source; dependency resolution can change between builds, so inspect
+   its digest and repeat the audit of published images before wider deployment.
 6. Verify published image digest, version and a fresh loopback-only run.
    Share the actual installation command and release notes only after publishing.
 
@@ -47,3 +50,16 @@ netpulse-demo --help
 
 If release validation fails, do not move a released tag or overwrite published
 artifacts; correct the issue and prepare a new version.
+
+## Supply-chain verification
+
+All GitHub and Docker actions reference full commit SHAs resolved from their official
+version tags. Dependabot proposes updates. CI checks resolved Python 3.11–3.13
+runtime dependencies (including SNMP), and each release-image test records its exact
+installed Python package inventory. The `pip-audit` scanner reads PyPI's advisory
+database, fails on known vulnerabilities or unavailable results, and saves JSON
+reports and pinned version lists as Actions artifacts. The project's own distribution
+is omitted because the public PyPI name belongs to a different project.
+This is a Python-package advisory scan, not a Debian system-package scan, native
+library audit, SBOM attestation or security certification. Dependency versions and
+base image contents can change; review findings on every release.
