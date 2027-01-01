@@ -1,154 +1,139 @@
+<p align="center">
+  <img src="docs/assets/brand.svg" alt="NetPulse — network and service availability at a glance" width="850">
+</p>
+
 # NetPulse
 
-**A lightweight, agentless network and service monitoring dashboard.**
+[![CI](https://github.com/Shayan-02/netpulse/actions/workflows/ci.yml/badge.svg)](https://github.com/Shayan-02/netpulse/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
+[![License](https://img.shields.io/badge/license-MIT-3edcc0)](LICENSE)
+[![Status](https://img.shields.io/badge/status-alpha-orange)](CHANGELOG.md)
 
-NetPulse is an early alpha for operators who need a small, self-hostable view of the availability of servers and services they are authorized to monitor. It checks explicitly registered targets; it does not perform network discovery or broad port scans.
+**A lightweight, self-hosted dashboard for monitoring your authorized network and services.**
+Register a target, track uptime and latency, and inspect declared upstream dependencies
+when an outage occurs. No agents, broad network discovery, or external monitoring platform required.
 
-![CI](https://github.com/Shayan-02/netpulse/actions/workflows/ci.yml/badge.svg)
+[Try without installing](#try-without-installing) · [Quick start](#quick-start) · [Distribution](#distribution-and-verification) · [FAQ](#faq) · [Features](#features) · [Documentation](#documentation)
 
-## What is included in 0.2.0
+## Try without installing
 
-- **Ping:** one bounded ICMP echo attempt using the operating system's `ping` utility.
-- **TCP:** connection checks for a specified host and port.
-- **HTTP(S):** GET checks with a bounded timeout; reads status/headers only and does not follow redirects.
-- **DNS:** hostname resolution checks.
-- **Dashboard:** current state, latency, manual checks, per-target history, and recent incident events.
-- **History:** timestamped results stored in SQLite with a configurable per-target retention limit.
-- **Incident log:** an outage event on the first failure, and recovery when the target responds again; repeated failures and unknown results do not duplicate events.
-- **API:** JSON endpoints for targets, summaries, manual checks, and history.
-- **Scheduler:** background polling with per-target intervals.
-- **Authentication:** optional HTTP Basic authentication, enabled in the Docker Compose example.
+**[Download the standalone HTML demo](docs/demo/index.html)** using GitHub’s download
+button, then open the saved file in your browser. No server, Python, sign-up or
+network access required. Search eight synthetic monitors, filter by group/status,
+inspect latency samples and see a possible upstream cause. It never contacts any
+address or stores data. This offline preview is static-hosting-ready but not yet
+published to GitHub Pages.
 
-This release is an availability monitor, not a complete NMS, security scanner, or replacement for dedicated SNMP/metrics platforms. SNMP, alert delivery, multi-user roles, and long-term metrics are planned only after the MVP is validated.
+### Explore the actual dashboard locally
 
-## Requirements
-
-- Python 3.11 or newer.
-- A `ping` executable for ICMP checks (TCP, HTTP, and DNS checks do not need it).
-- Permission to connect to the target systems and services.
-
-## Run locally
+Try the running NetPulse application without configuring a network, database or
+credentials. While reviewing PR #3, check out its preview branch after cloning;
+once merged, the default branch will include this version.
 
 ```bash
 git clone https://github.com/Shayan-02/netpulse.git
 cd netpulse
-python -m venv .venv
-# Windows PowerShell: .venv\\Scripts\\Activate.ps1
-# Linux/macOS: source .venv/bin/activate
-python -m pip install -e '.[dev]'
-cp .env.example .env
+# When reviewing the unmerged preview:
+# git switch flagship/netpulse-0.3-preview
+python -m pip install .
+netpulse-demo
 ```
 
-Edit `.env` and set a unique, long `NETPULSE_PASSWORD`. Then start the app:
+Open <http://127.0.0.1:8080>. Explore eight synthetic targets, latency history,
+status filters, incident events and possible upstream causes. The demo is
+loopback-only, read-only and memory-backed. It ignores real deployment settings
+and never runs probes or notifications.
 
-```bash
-uvicorn netpulse.main:app --host 127.0.0.1 --port 8080
-```
+![Real demo dashboard captured in Chromium; eight synthetic targets](docs/assets/netpulse-dashboard.png)
 
-Open <http://127.0.0.1:8080>. The browser will request the configured HTTP Basic credentials. The API docs are available at `/docs` after authentication.
+[View the latency history and incident detail screenshot](docs/assets/netpulse-history.png).
 
-For a local-only development session, authentication can be disabled with `NETPULSE_AUTH_ENABLED=false`; do not use that setting when binding to a network interface.
+## Quick start
 
-## Run with Docker Compose
+From a checked-out copy of the reviewed source, use Docker Compose or Python 3.11+.
+ICMP additionally needs the operating
+system's `ping` executable. **Install from this repository, not `pip install netpulse`;
+[that public PyPI name](https://pypi.org/project/netpulse/) belongs to another project.**
 
 ```bash
 cp .env.example .env
-# Edit .env and replace NETPULSE_PASSWORD with a long random value.
+# Set a unique NETPULSE_PASSWORD and explicitly authorized NETPULSE_ALLOWED_CIDRS.
+# Use NETPULSE_COOKIE_SECURE=false only for HTTP on loopback.
 docker compose up --build -d
 ```
 
-The Compose file publishes the dashboard on `127.0.0.1:8080` only. Put a properly configured TLS reverse proxy in front of it if remote access is required. Do not expose the container port directly to the public internet.
+Then open <http://127.0.0.1:8080/login>. For Python-only setup and upgrades,
+see the [operator guide](docs/guide.md). Use one application instance, keep it
+private, and use an HTTPS reverse proxy for authorized remote access.
 
-## Add a monitor
+## Distribution and verification
 
-From the dashboard, choose a check type and enter a target:
-
-| Type | Target example | Port |
+| Path | Who it is for | Status |
 | --- | --- | --- |
-| Ping | `192.168.1.1` or `router.local` | Not used |
-| TCP | `192.168.1.10` or `db.internal` | Required, e.g. `5432` |
-| HTTP | `https://intranet.example.test/health` | Included in URL |
-| DNS | `internal.example.test` | Not used |
+| [Standalone HTML](docs/demo/index.html) | First look, no install | Synthetic preview, downloadable |
+| Source / Docker Compose build | Operators validating authorized targets | Alpha preview, build from reviewed source |
+| GHCR Linux amd64 / arm64 image | Operators using a verified release | Prepared; not published by this PR |
 
-Only add hosts and URLs within an authorized monitoring scope. HTTP checks make outbound requests from the NetPulse server, so treat dashboard access as privileged.
+Do **not** install the unrelated PyPI package named `netpulse`. After a maintainer
+publishes a GitHub release, follow its exact tag and GHCR digest instructions.
+Verify the multi-architecture digest with `docker buildx imagetools inspect` and
+pin the reported `ghcr.io/shayan-02/netpulse@sha256:…` reference instead of a
+mutable tag. Do not copy a digest from an unverified source. See the
+[release checklist](docs/releasing.md) for audit limitations and validation steps.
 
-## API overview
+## Features
 
-API endpoints, dashboard and documentation use the configured authentication setting. Static assets and `/healthz` are public. For POST and DELETE requests, include the header `X-NetPulse-Request: 1` (also available in Swagger UI).
-
-| Method | Path | Purpose |
+| Monitor | Understand | Operate |
 | --- | --- | --- |
-| GET | `/healthz` | Liveness probe |
-| GET | `/api/summary` | Counts by status |
-| GET | `/api/targets` | List configured targets |
-| POST | `/api/targets` | Add a target |
-| DELETE | `/api/targets/{id}` | Remove a target and its history |
-| POST | `/api/targets/{id}/check` | Run a manual check |
-| GET | `/api/targets/{id}/history` | Read recent check history |
-| GET | `/api/alerts` | Read recent outage and recovery events |
+| ICMP, TCP, HTTP(S), DNS | Live status, history and latency samples | Admin / operator / viewer |
+| TLS expiry, optional SNMPv3 uptime | Outage/recovery events and explicit dependency graph | Argon2id, optional TOTP and expiring API tokens |
+| Bounded concurrent scheduling and CIDR scope | Search, filtering, sample availability and p95 latency | Maintenance, webhook, Telegram and TLS SMTP |
 
-Example target payload:
+Dependency correlation identifies **possible** common causes from registered
+upstreams; it does not prove root cause. Availability statistics are
+sample-based, not a contractual time-weighted SLA.
 
-```json
-{
-  "name": "Core switch",
-  "kind": "tcp",
-  "address": "192.168.1.2",
-  "port": 22,
-  "interval_seconds": 30
-}
-```
+## Benchmarks
 
-OpenAPI documentation is served at `/docs`. Example manual check (curl prompts for the password):
+500 synthetic targets, file-backed SQLite, simulated 20 ms probes:
+median cycle time was **1.75 s** with concurrency 10 versus **11.71 s** with
+concurrency 1 (three trials per scenario). Each target's result was persisted.
+This is a scheduler benchmark, not a real-world capacity guarantee.
 
-```bash
-curl -u admin -H 'X-NetPulse-Request: 1' -X POST http://127.0.0.1:8080/api/targets/1/check
-```
+[Reproduce the benchmark and review raw measurements](docs/benchmarks.md).
 
-Swagger UI loads its UI assets from a CDN, so it requires network access to render in the browser. The monitoring dashboard itself has no external assets.
+## FAQ
 
-### Upgrade from 0.1.0
+**Does the browser preview perform real monitoring?** No. Downloaded HTML is a
+fixed synthetic snapshot; the local Python demo is the real UI with isolated
+in-memory synthetic data. Neither sends probes or notifications.
 
-Stop the service and back up the SQLite database first. Set a unique ASCII password (the old sample password is now rejected when authentication is enabled). Existing tables are preserved and the incident table is created on startup. Clients making changes must send the write header shown above. The default retention policy is applied per target after its next check; older results beyond the configured limit are removed. Historical checks are not retroactively converted to incidents.
+**Why is my monitor unknown or down?** Check the configured protocol, authorized
+CIDR, DNS, timeout and ICMP tool availability. See the [operator guide](docs/guide.md).
+A downstream status may be explained by an upstream outage, but verify the cause.
 
-## Configuration
+**Can I expose the dashboard publicly?** Do not expose it directly. Use a private
+network and a reviewed HTTPS reverse proxy, strong authentication and explicit
+monitoring scope. Review [security guidance](SECURITY.md) before deployment.
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `NETPULSE_DATABASE_URL` | `sqlite:///./data/netpulse.db` | SQLAlchemy database URL |
-| `NETPULSE_AUTH_ENABLED` | `false` | Enable HTTP Basic authentication |
-| `NETPULSE_USERNAME` | `admin` | Dashboard/API username |
-| `NETPULSE_PASSWORD` | empty | Password; required when authentication is enabled (minimum 16 ASCII characters) |
-| `NETPULSE_POLLER_ENABLED` | `true` | Enable automatic background checks |
-| `NETPULSE_POLL_INTERVAL_SECONDS` | `5` | Scheduler tick interval |
-| `NETPULSE_REQUEST_TIMEOUT_SECONDS` | `3` | Per-probe timeout |
-| `NETPULSE_HISTORY_LIMIT` | `1000` | Maximum retained check results and incident events per target (each, 10–100000) |
+**How can I suggest a feature or report a bug?** [Open an issue](https://github.com/Shayan-02/netpulse/issues)
+with your use case, expected behavior, sanitized logs, and version or commit.
+Security reports should follow the [security policy](SECURITY.md); avoid public
+credentials or target addresses.
 
-## Development
+## Documentation
 
-```bash
-python -m pip install -e '.[dev]'
-ruff check .
-pytest -q
-```
+- [Installation, configuration and API](docs/guide.md)
+- [Account security, MFA and notifications](docs/account-security.md)
+- [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
+- [Benchmark method and data](docs/benchmarks.md)
+- [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Release checklist](docs/releasing.md) · [Launch checklist](docs/launch.md)
 
-The CI workflow tests supported Python versions and runs lint plus the unit/API test suite. Tests use mocked probes and a loopback TCP listener; they do not contact external systems.
+## Status and scope
 
-## Architecture and limitations
+NetPulse is an alpha for explicitly authorized monitoring, not a complete NMS,
+port scanner, security audit or high-availability scheduler. Multi-instance
+scheduling, comprehensive SNMP metrics and independent security assessment are
+future work. Real integrations and scale must be validated in staging.
 
-See [docs/architecture.md](docs/architecture.md). Important current limitations:
-
-- SQLite is suitable for a small single-instance deployment, not concurrent multi-worker scheduling.
-- Run exactly one NetPulse application instance while the in-process scheduler is enabled; multiple workers would duplicate checks.
-- ICMP depends on the platform's `ping` executable and its permissions.
-- HTTP checks treat 2xx/3xx as up and other response codes as down; redirect destinations are not checked.
-- Results and incident events are retained up to the configured per-target limit. Alerts are recorded locally; email, webhook and other delivery channels are not implemented.
-- The scheduler executes checks sequentially, with manual checks serialized in the same process. Large inventories can delay checks. It is not a high-availability job queue.
-
-## Security
-
-Read [SECURITY.md](SECURITY.md) before deploying. NetPulse is an alpha and should not be exposed directly to the public internet.
-
-## License
-
-MIT. Maintained by Shayan Shahbazi.
+MIT · Maintained by Shayan Shahbazi.

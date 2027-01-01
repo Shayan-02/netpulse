@@ -43,3 +43,15 @@ SQLAlchemy ───── SQLite (targets + check_results + alert_events)
 ## Scaling path
 
 The alpha uses one scheduler in the web process. Do not run multiple Uvicorn workers or multiple replicas with polling enabled: they would schedule duplicate checks. Before horizontal scaling, move polling into a dedicated worker and use a shared database/queue. PostgreSQL, migrations, external alert delivery, role-based access, and SNMP are later design decisions, not implemented features.
+
+## 0.3.0 development architecture
+
+One ASGI process hosts API/UI, a bounded asynchronous coordinator and optional
+webhook delivery loop. Striped per-target locks serialize checks, edits and
+deletions; a semaphore bounds probe concurrency. Database transactions are not
+held open during probes. The topology graph is explicitly registered and acyclic;
+the correlation engine reports topmost observed failed ancestors as hypotheses.
+Persistent notification jobs deliver with signed, idempotency-friendly requests
+and bounded retry attempts. Authentication uses Argon2id passwords and opaque
+expiring database-backed sessions/tokens. Additive migrations preserve existing
+monitor history; multi-instance job leasing is deferred.

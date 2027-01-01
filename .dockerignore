@@ -1,8 +1,11 @@
-.git
-.github
-.venv
-__pycache__
-.pytest_cache
-.ruff_cache
-.env
-*.pyc
+# The Dockerfile only needs package metadata and source. Do not send local
+# databases, .env files, credentials, caches, demo artifacts or Git metadata.
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+!src/**
+src/**/__pycache__/
+src/**/*.pyc
+src/**/*.egg-info/

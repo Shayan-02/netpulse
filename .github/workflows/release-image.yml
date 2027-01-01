@@ -1,0 +1,139 @@
+name: Build container release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Match release tag to package version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python -c "import os,tomllib; v=tomllib.load(open('pyproject.toml','rb'))['project']['version']; assert os.environ['GITHUB_REF_NAME']=='v'+v"
+      - run: python -m pip install -e '.[dev]'
+      - run: ruff check . && pytest -q
+      - run: python benchmarks/scheduler.py --targets 5 --concurrency 3 --delay-ms 2 --repeats 1
+
+  preview-image:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build release Dockerfile locally (no registry push)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: netpulse-release-check:local
+      - name: Verify installed version, architecture and isolated runtime
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          image=netpulse-release-check:local
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
+          expected="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          password="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          mfa_key="$(python -c 'import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')"
+          container="$(docker run -d --platform "linux/$ARCH" --network none \
+            -e NETPULSE_DATABASE_URL=sqlite:////data/netpulse.db \
+            -e NETPULSE_PASSWORD="$password" \
+            -e NETPULSE_MFA_KEY="$mfa_key" \
+            -e NETPULSE_COOKIE_SECURE=false \
+            -e NETPULSE_POLLER_ENABLED=false \
+            "$image")"
+          trap 'docker logs "$container"; docker rm -f "$container" >/dev/null' EXIT
+          wait_ready() {
+            local ready=0
+            for attempt in {1..60}; do
+              if docker exec "$container" python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://127.0.0.1:8080/healthz",timeout=3))["status"]=="ok"' >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 2
+            done
+            test "$ready" -eq 1
+          }
+          wait_ready
+          docker exec "$container" python -m pip check
+          docker exec -e EXPECTED_VERSION="$expected" "$container" python -c '
+          import importlib.metadata, os
+          import netpulse
+          from pysnmp.hlapi.v3arch.asyncio import SnmpEngine, get_cmd
+          assert SnmpEngine and get_cmd
+          assert os.getuid() != 0
+          assert netpulse.__version__ == importlib.metadata.version("netpulse") == os.environ["EXPECTED_VERSION"]
+          '
+          docker exec -i "$container" python - < tests/staging_container.py
+          docker restart "$container" >/dev/null
+          wait_ready
+          docker exec -i "$container" python - restart < tests/staging_container.py
+          docker exec "$container" python -m pip list --format=freeze | grep -vi '^netpulse==' > runtime-requirements.txt
+      - name: Audit the exact Python inventory inside the release image
+        run: bash scripts/audit-runtime.sh runtime-requirements.txt runtime-audit.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: image-audit-${{ matrix.arch }}
+          path: |
+            runtime-requirements.txt
+            runtime-audit.json
+          if-no-files-found: error
+
+  image:
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    needs: [validate, preview-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=tag
+            type=sha
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

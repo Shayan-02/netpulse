@@ -14,3 +14,6 @@ data/
 dist/
 build/
 .DS_Store
+
+artifacts/
+ci-browser.db
