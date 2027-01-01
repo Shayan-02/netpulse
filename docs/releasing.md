@@ -37,6 +37,11 @@ name would be needed for future PyPI publishing.
    from the same source; dependency resolution can change between builds, so inspect
    its digest and repeat the audit of published images before wider deployment.
 6. Verify published image digest, version and a fresh loopback-only run.
+   After publication, set the exact verified tag as `VERSION`, inspect it with
+   `docker buildx imagetools inspect ghcr.io/shayan-02/netpulse:$VERSION`, and
+   record the resulting index digest (plus both platform manifests) in the
+   release notes. Users can pull the immutable `ghcr.io/shayan-02/netpulse@sha256:…`
+   reference. Never invent a digest or describe an unverified image as released.
    Share the actual installation command and release notes only after publishing.
 
 For local build verification:

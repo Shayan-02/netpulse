@@ -13,6 +13,10 @@ maintainer review when the preview is merged.
 
 - Upload a reviewed social preview using the project's original identity; use the
   checked-in dashboard screenshot as product evidence.
+- The standalone demo is prepared in `docs/demo/index.html`. Serve `docs/demo/`
+  under GitHub Pages or another static host after approval. No backend, CDN,
+  telemetry or network access is required. Test the final public URL before
+  adding it to the README. Do not advertise a live URL until it is deployed.
 - Link the demo and verified GHCR package after the release; avoid the unrelated
   [public PyPI package named netpulse](https://pypi.org/project/netpulse/).
 - Pin the repository on the maintainer profile after review.

@@ -69,6 +69,17 @@ jobs:
             sleep 1
           done
           python tests/browser/demo_smoke.py
+      - name: Test offline preview as downloaded HTML and static site
+        shell: bash
+        run: |
+          python -m http.server 8082 --bind 127.0.0.1 --directory docs &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..30}; do
+            curl -fsS http://127.0.0.1:8082/demo/ >/dev/null && break
+            sleep 1
+          done
+          python tests/browser/offline_demo_smoke.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: netpulse-demo-screenshots

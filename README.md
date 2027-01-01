@@ -13,16 +13,28 @@
 Register a target, track uptime and latency, and inspect declared upstream dependencies
 when an outage occurs. No agents, broad network discovery, or external monitoring platform required.
 
-[Quick start](#quick-start) · [Demo](#explore-the-demo) · [Features](#features) · [Benchmarks](#benchmarks) · [Documentation](#documentation)
+[Try without installing](#try-without-installing) · [Quick start](#quick-start) · [Distribution](#distribution-and-verification) · [FAQ](#faq) · [Features](#features) · [Documentation](#documentation)
 
-## Explore the demo
+## Try without installing
 
-Try the real dashboard **without configuring a network, database or credentials**.
-These commands assume the preview has been merged; if reviewing an open PR, check out its branch.
+**[Download the standalone HTML demo](docs/demo/index.html)** using GitHub’s download
+button, then open the saved file in your browser. No server, Python, sign-up or
+network access required. Search eight synthetic monitors, filter by group/status,
+inspect latency samples and see a possible upstream cause. It never contacts any
+address or stores data. This offline preview is static-hosting-ready but not yet
+published to GitHub Pages.
+
+### Explore the actual dashboard locally
+
+Try the running NetPulse application without configuring a network, database or
+credentials. While reviewing PR #3, check out its preview branch after cloning;
+once merged, the default branch will include this version.
 
 ```bash
 git clone https://github.com/Shayan-02/netpulse.git
 cd netpulse
+# When reviewing the unmerged preview:
+# git switch flagship/netpulse-0.3-preview
 python -m pip install .
 netpulse-demo
 ```
@@ -38,7 +50,8 @@ and never runs probes or notifications.
 
 ## Quick start
 
-Requires Python 3.11+ (or Docker Compose); ICMP additionally needs the operating
+From a checked-out copy of the reviewed source, use Docker Compose or Python 3.11+.
+ICMP additionally needs the operating
 system's `ping` executable. **Install from this repository, not `pip install netpulse`;
 [that public PyPI name](https://pypi.org/project/netpulse/) belongs to another project.**
 
@@ -52,6 +65,21 @@ docker compose up --build -d
 Then open <http://127.0.0.1:8080/login>. For Python-only setup and upgrades,
 see the [operator guide](docs/guide.md). Use one application instance, keep it
 private, and use an HTTPS reverse proxy for authorized remote access.
+
+## Distribution and verification
+
+| Path | Who it is for | Status |
+| --- | --- | --- |
+| [Standalone HTML](docs/demo/index.html) | First look, no install | Synthetic preview, downloadable |
+| Source / Docker Compose build | Operators validating authorized targets | Alpha preview, build from reviewed source |
+| GHCR Linux amd64 / arm64 image | Operators using a verified release | Prepared; not published by this PR |
+
+Do **not** install the unrelated PyPI package named `netpulse`. After a maintainer
+publishes a GitHub release, follow its exact tag and GHCR digest instructions.
+Verify the multi-architecture digest with `docker buildx imagetools inspect` and
+pin the reported `ghcr.io/shayan-02/netpulse@sha256:…` reference instead of a
+mutable tag. Do not copy a digest from an unverified source. See the
+[release checklist](docs/releasing.md) for audit limitations and validation steps.
 
 ## Features
 
@@ -73,6 +101,25 @@ concurrency 1 (three trials per scenario). Each target's result was persisted.
 This is a scheduler benchmark, not a real-world capacity guarantee.
 
 [Reproduce the benchmark and review raw measurements](docs/benchmarks.md).
+
+## FAQ
+
+**Does the browser preview perform real monitoring?** No. Downloaded HTML is a
+fixed synthetic snapshot; the local Python demo is the real UI with isolated
+in-memory synthetic data. Neither sends probes or notifications.
+
+**Why is my monitor unknown or down?** Check the configured protocol, authorized
+CIDR, DNS, timeout and ICMP tool availability. See the [operator guide](docs/guide.md).
+A downstream status may be explained by an upstream outage, but verify the cause.
+
+**Can I expose the dashboard publicly?** Do not expose it directly. Use a private
+network and a reviewed HTTPS reverse proxy, strong authentication and explicit
+monitoring scope. Review [security guidance](SECURITY.md) before deployment.
+
+**How can I suggest a feature or report a bug?** [Open an issue](https://github.com/Shayan-02/netpulse/issues)
+with your use case, expected behavior, sanitized logs, and version or commit.
+Security reports should follow the [security policy](SECURITY.md); avoid public
+credentials or target addresses.
 
 ## Documentation
 
