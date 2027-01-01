@@ -21,8 +21,9 @@ name would be needed for future PyPI publishing.
    Each container runs with no external network, no published port, no real
    credentials and polling disabled. These read-only jobs never log in to GHCR
    or push an image. Manual branch dispatch is also available once the workflow
-   exists on the default branch. The tag-only publication job builds and pushes
-   the combined architecture manifest; the PR jobs do not test registry access.
+   exists on the default branch; dispatch never publishes, even on a tag. Only a
+   version-tag push can run the publication job, which builds and pushes the
+   combined architecture manifest. The PR jobs do not test registry access.
 4. Confirm GHCR package permissions and visibility, review the documented
    deployment configuration, and ensure the tagged source version matches
    `pyproject.toml` and `netpulse.__version__`.
