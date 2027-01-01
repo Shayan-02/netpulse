@@ -149,7 +149,8 @@ def create_app(settings: Settings | None = None, *, demo: bool = False) -> FastA
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        if request.url.path.startswith("/api/auth"):
+        if not request.url.path.startswith("/static/") and request.url.path != "/healthz":
+            # Never cache user-specific pages, topology, or credential responses.
             response.headers["Cache-Control"] = "no-store"
         return response
 

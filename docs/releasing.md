@@ -18,8 +18,11 @@ name would be needed for future PyPI publishing.
    before it exists on `main`. It builds the release Dockerfile separately for
    Linux amd64 and arm64 (using QEMU for emulation), checks the installed version,
    SNMP import, non-root runtime, package dependencies and local HTTP endpoints.
-   Each container runs with no external network, no published port, no real
-   credentials and polling disabled. These read-only jobs never log in to GHCR
+   Each container runs with no external network, no published port, generated
+   synthetic credentials and polling disabled. The staged application also checks
+   login, RBAC, scoped monitoring, token and MFA lifecycle, and persisted records
+   after restarting the container. Standalone images require authentication by
+   default; the loopback scope is the safe image default. These read-only jobs never log in to GHCR
    or push an image. Manual branch dispatch is also available once the workflow
    exists on the default branch; dispatch never publishes, even on a tag. Only a
    version-tag push can run the publication job, which builds and pushes the

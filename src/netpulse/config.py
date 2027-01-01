@@ -12,9 +12,10 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
-    database_url: str = "sqlite:///./data/netpulse.db"
+    database_url: str = Field(default="sqlite:///./data/netpulse.db", repr=False)
     auth_enabled: bool = False
     username: str = "admin"
     password: str = Field(default="", repr=False)
@@ -51,20 +52,27 @@ class Settings(BaseSettings):
             self.auth_enabled
             and not self.password_hash
             and (
-                len(self.password) < 16
+                not 16 <= len(self.password) <= 1024
                 or self.password == "replace-this-with-a-long-random-password"
                 or not self.password.isascii()
             )
         ):
             raise ValueError(
-                "Use a unique ASCII password of at least 16 characters when auth is enabled"
+                "Use a unique ASCII password of 16–1024 characters when auth is enabled"
             )
         if not 1 <= self.poll_interval_seconds <= 3600:
             raise ValueError("NETPULSE_POLL_INTERVAL_SECONDS must be between 1 and 3600")
         if not 0.2 <= self.request_timeout_seconds <= 60:
             raise ValueError("NETPULSE_REQUEST_TIMEOUT_SECONDS must be between 0.2 and 60")
-        if not self.username.strip() or not self.username.isascii() or ":" in self.username:
-            raise ValueError("NETPULSE_USERNAME must be nonempty ASCII without a colon")
+        if (
+            not 1 <= len(self.username) <= 80
+            or not self.username.strip()
+            or not all(32 <= ord(char) < 127 for char in self.username)
+            or ":" in self.username
+        ):
+            raise ValueError(
+                "NETPULSE_USERNAME must be 1–80 printable ASCII characters without a colon"
+            )
         if not 10 <= self.history_limit <= 100_000:
             raise ValueError("NETPULSE_HISTORY_LIMIT must be between 10 and 100000")
         if self.password_hash and not self.password_hash.startswith("$argon2id$"):
@@ -73,9 +81,11 @@ class Settings(BaseSettings):
             raise ValueError("NETPULSE_MAX_CONCURRENT_CHECKS must be between 1 and 50")
         if not 60 <= self.session_ttl_seconds <= 86400:
             raise ValueError("Session TTL must be between 60 and 86400 seconds")
-        for value in self.allowed_cidrs.split(","):
-            if value.strip():
-                ip_network(value.strip(), strict=True)
+        if self.allowed_cidrs:
+            values = [value.strip() for value in self.allowed_cidrs.split(",")]
+            if not all(values):
+                raise ValueError("NETPULSE_ALLOWED_CIDRS contains an empty network")
+            self.allowed_cidrs = ",".join(str(ip_network(value, strict=True)) for value in values)
         if self.mfa_key:
             try:
                 Fernet(self.mfa_key.encode())

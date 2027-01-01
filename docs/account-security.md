@@ -28,7 +28,9 @@ disabling revokes all existing sessions and API tokens for the account. HTTP
 Basic is rejected for MFA-enabled accounts; create expiring scoped API tokens
 from a browser session instead. API tokens are bearer credentials and do not
 prompt for a second factor on every request. Keep them protected and revoke
-them when no longer needed.
+them when no longer needed. Bearer API tokens cannot create accounts, change account
+credentials or mint tokens, including administrator-scoped API tokens. A bearer token
+can only list or revoke itself; browser/password credentials manage the user's tokens.
 
 The TOTP seed is encrypted with Fernet and bound to the user ID. Recovery codes
 are high-entropy random values stored as SHA-256 digests. Both TOTP step reuse

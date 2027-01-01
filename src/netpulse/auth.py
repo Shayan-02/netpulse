@@ -4,6 +4,7 @@ import hashlib
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
@@ -34,29 +35,46 @@ class Principal:
     user_id: int | None
     grant_id: int | None = None
     auth_version: int = 0
+    credential_kind: str = "password"
 
 
 class FailureLimiter:
-    """Bounded per-address, in-process failure limiting; use proxy controls too."""
+    """Reserve verification slots atomically; retain only failed attempts."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.entries = {}
+        self.active = 0
 
-    def check(self, key):
+    @contextmanager
+    def attempt(self, key):
         with self.lock:
             now = time.monotonic()
             self.entries = {k: v for k, v in self.entries.items() if v[0] > now}
-            if self.entries.get(key, (0, 0))[1] >= 5:
-                raise HTTPException(429, "Too many failed attempts", headers={"Retry-After": "60"})
-
-    def fail(self, key):
-        with self.lock:
-            now = time.monotonic()
-            if key not in self.entries and len(self.entries) >= 4096:
-                raise HTTPException(429, "Authentication temporarily limited")
             until, count = self.entries.get(key, (now + 60, 0))
+            if count >= 5:
+                raise HTTPException(429, "Too many failed attempts", headers={"Retry-After": "60"})
+            if self.active >= 8 or (key not in self.entries and len(self.entries) >= 4096):
+                raise HTTPException(
+                    429, "Authentication temporarily limited", headers={"Retry-After": "5"}
+                )
             self.entries[key] = (until, count + 1)
+            self.active += 1
+        failed = False
+        try:
+            yield
+        except HTTPException as exc:
+            failed = exc.status_code == 401
+            raise
+        finally:
+            with self.lock:
+                self.active -= 1
+                current = self.entries.get(key)
+                if not failed and current and current[0] == until:
+                    if current[1] == 1:
+                        del self.entries[key]
+                    else:
+                        self.entries[key] = (until, current[1] - 1)
 
 
 def bootstrap(factory, settings):
@@ -96,11 +114,7 @@ def request_key(request):
 
 
 def verify_password(request, db, username, password):
-    limiter = request.app.state.auth_limiter
-    key = request_key(request)
-    limiter.check(key)
     if len(username) > 80 or len(password) > 1024:
-        limiter.fail(key)
         raise unauthorized()
     user = db.scalar(select(AuthUser).where(AuthUser.username == username))
     encoded = user.password_hash if user is not None else request.app.state.dummy_hash
@@ -109,13 +123,16 @@ def verify_password(request, db, username, password):
     except (VerificationError, InvalidHashError):
         valid = False
     if not valid or user is None or not user.enabled:
-        limiter.fail(key)
         raise unauthorized()
     return user
 
 
+def authentication_attempt(request):
+    return request.app.state.auth_limiter.attempt(request_key(request))
+
+
 def authenticate_password(request, username, password):
-    with request.app.state.session_factory() as db:
+    with authentication_attempt(request), request.app.state.session_factory() as db:
         user = verify_password(request, db, username, password)
         if user.mfa_secret:
             raise unauthorized()
@@ -142,7 +159,7 @@ def require_auth(
             user = db.get(AuthUser, grant.user_id)
             if user and user.enabled:
                 role = min((user.role, grant.role), key=ROLE_ORDER.__getitem__)
-                return Principal(user.username, role, user.id, grant.id, user.auth_version)
+                return Principal(user.username, role, user.id, grant.id, user.auth_version, kind)
     raise unauthorized()
 
 
@@ -155,6 +172,13 @@ def require_operator(principal: Annotated[Principal, Depends(require_auth)]):
 def require_admin(principal: Annotated[Principal, Depends(require_auth)]):
     if principal.role != "admin" or principal.user_id is None:
         raise HTTPException(403, "Authenticated administrator required")
+    return principal
+
+
+def require_interactive_admin(principal: Annotated[Principal, Depends(require_admin)]):
+    # Expiring API credentials cannot create permanent account credentials.
+    if principal.credential_kind == "api":
+        raise HTTPException(403, "Use a browser session or password authentication")
     return principal
 
 
@@ -217,13 +241,12 @@ def login(payload: Login, request: Request, response: Response):
     settings = request.app.state.settings
     if not settings.auth_enabled:
         raise HTTPException(403, "Authentication is disabled")
-    with request.app.state.session_factory() as db:
+    with authentication_attempt(request), request.app.state.session_factory() as db:
         user = verify_password(request, db, payload.username, payload.password.get_secret_value())
         code = payload.code.get_secret_value()
         if user.mfa_secret and (
             len(code) > 128 or not mfa.consume_factor(db, settings, user, code)
         ):
-            request.app.state.auth_limiter.fail(request_key(request))
             raise unauthorized()
         principal = Principal(user.username, user.role, user.id, auth_version=user.auth_version)
         db.execute(delete(AuthGrant).where(AuthGrant.expires_at <= now_utc()))
@@ -297,11 +320,17 @@ def list_users(request: Request, _admin: Annotated[Principal, Depends(require_ad
 
 @router.post("/users", status_code=201, dependencies=[Depends(require_write_header)])
 def create_user(
-    payload: UserCreate, request: Request, admin: Annotated[Principal, Depends(require_admin)]
+    payload: UserCreate,
+    request: Request,
+    admin: Annotated[Principal, Depends(require_interactive_admin)],
 ):
     password = payload.password.get_secret_value()
     validate_new_password(password)
-    if not payload.username.isascii() or not payload.username.strip() or ":" in payload.username:
+    if (
+        not payload.username.strip()
+        or not all(32 <= ord(char) < 127 for char in payload.username)
+        or ":" in payload.username
+    ):
         raise HTTPException(422, "Invalid username")
     with request.app.state.session_factory() as db:
         if db.scalar(select(AuthUser.id).where(AuthUser.username == payload.username)):
@@ -320,7 +349,7 @@ def update_user(
     uid: int,
     payload: UserUpdate,
     request: Request,
-    admin: Annotated[Principal, Depends(require_admin)],
+    admin: Annotated[Principal, Depends(require_interactive_admin)],
 ):
     with request.app.state.session_factory() as db:
         user = db.get(AuthUser, uid)
@@ -330,16 +359,25 @@ def update_user(
             payload.enabled is False or payload.role not in (None, "admin")
         ):
             raise HTTPException(409, "Cannot disable or demote yourself")
-        if payload.password:
+        changes = {
+            "auth_version": AuthUser.auth_version + 1,
+            "mfa_pending": None,
+        }
+        if payload.password is not None:
             password = payload.password.get_secret_value()
             validate_new_password(password)
-            user.password_hash = HASHER.hash(password)
+            changes["password_hash"] = HASHER.hash(password)
         if payload.enabled is not None:
-            user.enabled = payload.enabled
+            changes["enabled"] = payload.enabled
         if payload.role is not None:
-            user.role = payload.role
-        user.auth_version += 1
-        user.mfa_pending = None
+            changes["role"] = payload.role
+        result = db.execute(
+            update(AuthUser)
+            .where(AuthUser.id == uid, AuthUser.auth_version == user.auth_version)
+            .values(**changes)
+        )
+        if result.rowcount != 1:
+            raise HTTPException(409, "Account changed; retry")
         db.execute(delete(AuthGrant).where(AuthGrant.user_id == uid))
         audit(db, admin.username, "user.update", user.username)
         db.commit()
@@ -356,9 +394,12 @@ def list_tokens(request: Request, principal: Annotated[Principal, Depends(requir
     if principal.user_id is None:
         raise HTTPException(403, "Authentication required")
     with request.app.state.session_factory() as db:
-        grants = db.scalars(
-            select(AuthGrant).where(AuthGrant.user_id == principal.user_id, AuthGrant.kind == "api")
-        ).all()
+        query = select(AuthGrant).where(
+            AuthGrant.user_id == principal.user_id, AuthGrant.kind == "api"
+        )
+        if principal.credential_kind == "api":
+            query = query.where(AuthGrant.id == principal.grant_id)
+        grants = db.scalars(query).all()
         return [
             {"id": g.id, "label": g.label, "role": g.role, "expires_at": now_utc(g.expires_at)}
             for g in grants
@@ -375,7 +416,7 @@ def create_token(
     if principal.user_id is None or ROLE_ORDER[payload.role] > ROLE_ORDER[principal.role]:
         raise HTTPException(403, "Cannot grant a greater role")
     # Bearer credentials cannot mint fresh credentials (prevents unbounded renewal).
-    if request.headers.get("Authorization", "").lower().startswith("bearer "):
+    if principal.credential_kind == "api":
         raise HTTPException(403, "Use a browser session or password authentication")
     with request.app.state.session_factory() as db:
         raw, grant = new_grant(
@@ -393,7 +434,12 @@ def revoke_token(
 ):
     with request.app.state.session_factory() as db:
         grant = db.get(AuthGrant, tid)
-        if grant is None or grant.user_id != principal.user_id or grant.kind != "api":
+        if (
+            grant is None
+            or grant.user_id != principal.user_id
+            or grant.kind != "api"
+            or (principal.credential_kind == "api" and grant.id != principal.grant_id)
+        ):
             raise HTTPException(404, "Token not found")
         db.delete(grant)
         audit(db, principal.username, "token.revoke", tid)
@@ -421,9 +467,7 @@ class MFAChange(BaseModel):
 
 
 def mfa_user(request, db, principal, payload):
-    if principal.user_id is None or request.headers.get("Authorization", "").lower().startswith(
-        "bearer "
-    ):
+    if principal.user_id is None or principal.credential_kind == "api":
         raise HTTPException(403, "Use a browser session or password authentication")
     user = verify_password(request, db, principal.username, payload.password.get_secret_value())
     if user.auth_version != principal.auth_version:
@@ -449,7 +493,7 @@ def mfa_enroll(
     principal: Annotated[Principal, Depends(require_auth)],
 ):
     settings = request.app.state.settings
-    with request.app.state.session_factory() as db:
+    with authentication_attempt(request), request.app.state.session_factory() as db:
         user = mfa_user(request, db, principal, payload)
         if user.mfa_secret:
             raise HTTPException(409, "MFA already enabled")
@@ -489,14 +533,13 @@ def mfa_confirm(
     principal: Annotated[Principal, Depends(require_auth)],
 ):
     settings = request.app.state.settings
-    with request.app.state.session_factory() as db:
+    with authentication_attempt(request), request.app.state.session_factory() as db:
         user = mfa_user(request, db, principal, payload)
         if user.mfa_secret or not user.mfa_pending:
             raise HTTPException(409, "Start MFA enrollment first")
         secret = mfa.user_secret(settings, user.id, user.mfa_pending, pending=True)
         counter = mfa.match_counter(secret, payload.code.get_secret_value())
         if counter is None:
-            request.app.state.auth_limiter.fail(request_key(request))
             raise unauthorized()
         result = db.execute(
             update(AuthUser)
@@ -528,13 +571,12 @@ def mfa_disable(
     payload: MFAChange,
     principal: Annotated[Principal, Depends(require_auth)],
 ):
-    with request.app.state.session_factory() as db:
+    with authentication_attempt(request), request.app.state.session_factory() as db:
         user = mfa_user(request, db, principal, payload)
         code = payload.code.get_secret_value()
         if not user.mfa_secret:
             raise HTTPException(409, "MFA not enabled")
         if len(code) > 128 or not mfa.consume_factor(db, request.app.state.settings, user, code):
-            request.app.state.auth_limiter.fail(request_key(request))
             raise unauthorized()
         result = db.execute(
             update(AuthUser)
